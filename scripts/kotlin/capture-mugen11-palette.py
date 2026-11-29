@@ -46,6 +46,10 @@ TIMED_MARKERS = dict(zip(("linear", "linear-end", "accelerated", "accelerated-en
 SAME_ACTION_CASE = "projectile-same-action"
 SAME_ACTION_MARKERS = dict(zip(("timed-1", "timed-2", "timed-3", "zero-1", "zero-2", "zero-3", "held", "zero-held"),
                                PROJECTILE_MARKERS.values()))
+SAME_ACTION_MARKERS.update({
+    "to-hold-1": (93, 21, 181), "to-hold-2": (18, 210, 144),
+    "in-hold-1": (172, 39, 71), "in-hold-2": (221, 110, 53),
+})
 CASE_MARKERS = {
     SAME_ACTION_CASE: SAME_ACTION_MARKERS,
     TIMED_CASE: TIMED_MARKERS,
@@ -83,7 +87,8 @@ projedgebound = 120
 
 
 def same_action_controllers(side):
-    specs = [(270, -72, 3, -1, 4), (271, -8, 2, -2, 0)] if side == 1 else [(272, -8, 2, -1, 3), (273, -76, 2, -1, 0)]
+    specs = ([(270, -72, 3, -1, 4), (271, -8, 2, -2, 0), (274, -44, 2, -1, 2), (275, 40, -1, 2, 3)]
+             if side == 1 else [(272, -8, 2, -1, 3), (273, -76, 2, -1, 0)])
     return "".join(f"""
 [State 200, reuse action {anim}]
 type = Projectile
@@ -208,7 +213,7 @@ def prepare(game, case):
         (fighter / "base.cns").write_bytes(constants)
         sprites = [*colors, READY]
         if case in CASE_MARKERS:
-            sprites.extend(PROJECTILE_MARKERS.values())
+            sprites.extend(CASE_MARKERS[case].values())
         write_sff(fighter / "probe.sff", sprites)
         (fighter / f"{name}.def").write_text(f"""[Info]
 name = "Palette Probe {side}"
@@ -341,6 +346,8 @@ Clsn1[0] = -8,-48,8,0
             for anim, first in ((270, 4), (271, 7)):
                 actions += f"\n[Begin Action {anim}]\n0,{first},0,-82,2\nLoopStart\n0,{first+1},0,-82,2\n0,{first+2},0,-82,2\n"
             actions += "\n[Begin Action 272]\n0,10,0,-82,-1\n\n[Begin Action 273]\n0,11,0,-82,-1\n"
+            actions += "\n[Begin Action 274]\n0,12,0,-137,4\n0,13,0,-137,-1\n"
+            actions += "\n[Begin Action 275]\n0,14,0,-137,1\n0,15,0,-137,-1\n"
         if timed:
             for i in range(len(TIMED_MARKERS)):
                 duration = 3 if i % 2 else -1
