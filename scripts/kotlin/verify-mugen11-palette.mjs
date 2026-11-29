@@ -6,9 +6,11 @@ import { sff } from '../../src/formats.js';
 import { paletteRgba } from '../../src/kotlin/sprite-palette.js';
 
 const [game, modulePath, caseName, expectedPath] = process.argv.slice(2);
+const pause = caseName === 'projectile-hit-pause' || caseName === 'projectile-guard-pause';
 const lifecycle = caseName === 'projectile-lifecycle';
 const origins = caseName === 'projectile-origin' || caseName === 'projectile-origin-shifted';
-assert.ok(expectedPath && (lifecycle || origins || ['hit', 'guard', 'projectile', 'moving-projectile'].includes(caseName)),
+const trackProjectiles = lifecycle || origins || pause;
+assert.ok(expectedPath && (trackProjectiles || ['hit', 'guard', 'projectile', 'moving-projectile'].includes(caseName)),
     'Pass the prepared game directory, Wasm module, probe case, and native trace.');
 const reference = JSON.parse(readFileSync(expectedPath, 'utf8'));
 const expected = reference.probes[caseName];
@@ -18,10 +20,11 @@ const file = (side, name) => readFileSync(`${game}/chars/ktpal${side}/${name}`);
 const text = (side, name) => file(side, name).toString('latin1');
 const both = name => [text(1, name), text(2, name)];
 const cns = side => [shared, text(side, 'base.cns').split(/^\[statedef\s/im)[0], text(side, 'probe.st')].join('\n');
-const guarded = caseName === 'guard';
+const guarded = caseName === 'guard' || caseName === 'projectile-guard-pause';
 const projectile = caseName.endsWith('projectile');
-const markers = origins ? ['p1-right', 'p2-right', 'left', 'right', 'p1-left', 'p2-left', 'front', 'back'] :
-    ['timed', 'expired', 'shot', 'hit', 'clash-left', 'cancelled-left', 'clash-right', 'cancelled-right'];
+const markers = pause ? ['flight-1', 'flight-2', 'removal-1', 'removal-2']
+    : origins ? ['p1-right', 'p2-right', 'left', 'right', 'p1-left', 'p2-left', 'front', 'back']
+    : ['timed', 'expired', 'shot', 'hit', 'clash-left', 'cancelled-left', 'clash-right', 'cancelled-right'];
 const windup = ([left]) => left.join(',') === '20,190,70';
 const center = caseName === 'projectile-origin-shifted' ? 80 : 0;
 const handle = api.ktCoreCreateFromArchives('Palette Probe 1', 'Palette Probe 2',
@@ -42,7 +45,7 @@ try {
             const pixel = bank.decode(sprite).rgba.subarray(0, 4);
             return [...paletteRgba(pixel, draw.palFX).subarray(0, 3)];
         }));
-        if (lifecycle || origins) {
+        if (trackProjectiles) {
             const active = lifecycle ? JSON.parse(api.ktCoreProjectiles(handle)) : [];
             const positions = {};
             for (const draw of plan.draws.filter(draw => draw.kind === 'projectile')) {
@@ -61,9 +64,10 @@ try {
     }
     assert.equal(api.ktCoreIssues(handle), '');
     const firstWindup = frames.findIndex(windup);
-    if (lifecycle || origins) {
+    if (trackProjectiles) {
         assert.ok(firstWindup > 0, 'Projectile windup was not rendered.');
-        const expectedFrames = origins ? reference.projectileOrigins[caseName] : reference.projectileLifecycle;
+        const expectedFrames = pause ? reference.projectilePauses[caseName].frames
+            : origins ? reference.projectileOrigins[caseName] : reference.projectileLifecycle;
         const actual = projectileFrames.slice(firstWindup - 1, firstWindup - 1 + expectedFrames.length);
         assert.equal(actual.length, expectedFrames.length);
         for (const [frame, native] of expectedFrames.entries()) {
@@ -83,7 +87,15 @@ try {
     } else {
         assert.equal(contacts.length, 1);
         const {tick: impact, attacker, defender, guarded: wasGuarded, damage} = contacts[0];
-        if (lifecycle) {
+        if (pause) {
+            assert.deepEqual([attacker, defender, wasGuarded, damage], [3, 2, guarded, guarded ? 2 : 10]);
+            const reaction = frames.findIndex(([, right]) => right.join(',') === (guarded ? '56,200,104' : '120,100,160'));
+            assert.equal(reaction - firstWindup, reference.projectilePauses[caseName].reactionTick);
+            assert.equal(reaction, impact + 1);
+            assert.deepEqual(clashes, []);
+            assert.equal(api.ktCoreProjectiles(handle), '[]');
+            console.log(`${caseName}: projectile poses and positions matched the native executable.`);
+        } else if (lifecycle) {
             assert.deepEqual([defender, wasGuarded, damage], [2, false, 10]);
             assert.equal(impact, firstWindup);
             assert.equal(clashes.length, 1);

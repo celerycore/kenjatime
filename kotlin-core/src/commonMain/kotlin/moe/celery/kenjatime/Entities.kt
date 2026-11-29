@@ -121,6 +121,10 @@ class CoreProjectile(
     private data class ProjectileBox(val attack: Boolean, val offsets: ScaledBoxOffsets)
     private var collisionFrame: AirFrame? = null
     private var collisionBoxes: List<ProjectileBox> = emptyList()
+    private var clashFrame: AirFrame? = null
+    private var clashOffsets: ScaledBoxOffsets? = null
+    private var clashBoxCount = 0
+    internal val singleClashBox: Boolean get() = clashBoxCount == 1
     val alive: Boolean get() = ticksLeft != 0
     /** False for every frozen tick, including the last one. An active final
      * lifetime update may still contact before the collection retires it. */
@@ -166,6 +170,22 @@ class CoreProjectile(
     }
     fun hitBoxes(): List<MugenRect> = boxes(true)
     fun clashBoxes(): List<MugenRect> = boxes(false)
+    internal fun clashBounds(): MugenRect? {
+        val frame = action.frame
+        if (frame !== clashFrame) {
+            clashFrame = frame
+            clashOffsets = null
+            clashBoxCount = 0
+            for (box in scaledBoxes()) {
+                if (box.attack || !box.offsets.hasArea) continue
+                clashOffsets = clashOffsets?.union(box.offsets) ?: box.offsets
+                clashBoxCount++
+            }
+        }
+        return clashOffsets?.translate(x, y) { left, top, right, bottom ->
+            if (left < right && top < bottom) MugenRect(left, top, right, bottom) else null
+        }
+    }
     internal fun connects(hurtBoxes: List<MugenRect>): Boolean {
         if (hurtBoxes.isEmpty()) return false
         forEachBox(true) { left, top, right, bottom ->
@@ -212,14 +232,21 @@ class CoreProjectile(
         }
         // The active pose is still displayed on the tick that removed the shot.
         nextRemovalAction = next.takeUnless { it === action.action }
+        if (nextRemovalAction == null) useRemovalVelocity()
+        return nextRemovalAction != null || !action.finished
+    }
+    private fun useRemovalVelocity() {
         val velocity = checkNotNull(removal)
         vx = velocity.vx
         vy = velocity.vy
-        return nextRemovalAction != null || !action.finished
     }
     internal fun advanceRemoval(): Boolean {
         if (finalFrameOnly) return false
         nextRemovalAction?.let {
+            // On a terminal 1.1 hit or guard, the first hit-animation pose is
+            // one flight step ahead. Later poses move with remvelocity.
+            if (removedByHit && owner.definition.mugen11Timing) move()
+            useRemovalVelocity()
             action = AirAnimationPlayer(it)
             nextRemovalAction = null
             return true
@@ -467,8 +494,17 @@ class CoreEntities(private val match: DeterministicFight) {
         pendingRequests.clear()
     }
 
-    private data class ClashBody(val projectile: CoreProjectile, val boxes: List<MugenRect>, val bounds: MugenRect,
-                                 val leftSide: Boolean)
+    private class ClashBody(val projectile: CoreProjectile, val bounds: MugenRect, val leftSide: Boolean) {
+        // The sweep has already tested both bounding rectangles. A one-box
+        // shot is exact. Expand multi-box shots only for candidate pairs.
+        private var boxes: List<MugenRect>? = null
+        private fun exactBoxes() = boxes ?: projectile.clashBoxes().also { boxes = it }
+        fun overlaps(other: ClashBody): Boolean {
+            if (projectile.singleClashBox) return other.projectile.singleClashBox || other.exactBoxes().any(bounds::intersects)
+            if (other.projectile.singleClashBox) return exactBoxes().any(other.bounds::intersects)
+            return exactBoxes().any { a -> other.exactBoxes().any(a::intersects) }
+        }
+    }
     private data class ClashPair(val a: ClashBody,val b: ClashBody,val distance: Double)
 
     private fun resolveClashes(shots: List<CoreProjectile>) {
@@ -482,10 +518,8 @@ class CoreEntities(private val match: DeterministicFight) {
         if (sides != 3) return
         val bodies=shots.mapNotNull { p ->
             if (!p.canClash()) return@mapNotNull null
-            val boxes=p.clashBoxes()
-            if(boxes.isEmpty())null else ClashBody(p,boxes,MugenRect(
-                boxes.minOf { it.x1 },boxes.minOf { it.y1 },boxes.maxOf { it.x2 },boxes.maxOf { it.y2 }),
-                p.owner.opponent === match.p2)
+            val bounds = p.clashBounds() ?: return@mapNotNull null
+            ClashBody(p, bounds, p.owner.opponent === match.p2)
         }.sortedBy { it.bounds.x1 }
         val pairs=mutableListOf<ClashPair>()
         for(i in bodies.indices)for(j in i+1 until bodies.size) {
@@ -493,7 +527,7 @@ class CoreEntities(private val match: DeterministicFight) {
             // Every later left edge is at least this far right.
             if (b.bounds.x1 >= a.bounds.x2) break
             if(a.leftSide == b.leftSide || !a.bounds.intersects(b.bounds))continue
-            if(!a.boxes.any { x -> b.boxes.any(x::intersects) })continue
+            if(!a.overlaps(b))continue
             // Double distance avoids Long overflow at opposite fixed-point limits.
             val dx=a.projectile.x.toDouble()-b.projectile.x
             val dy=a.projectile.y.toDouble()-b.projectile.y

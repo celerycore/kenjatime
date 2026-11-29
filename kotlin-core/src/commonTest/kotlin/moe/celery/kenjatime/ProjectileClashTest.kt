@@ -159,6 +159,21 @@ class ProjectileClashTest {
         w.step();assertTrue(a.alive);assertTrue(b.alive);assertTrue(w.entities.clashes.isEmpty())
     }
 
+    @Test fun clippedMultiBoxBoundsDoNotFillGapsAtTheCoordinateLimit() {
+        val w = fight()
+        val split = spawn(w, anim = 203)
+        val narrow = spawn(w, w.p2, anim = 204)
+        split.x = Int.MAX_VALUE - 5 * Fixed.ONE
+        narrow.x = Int.MAX_VALUE - 2 * Fixed.ONE
+        // The right component is fully clipped. The broad bounds still span
+        // this gap, so the surviving left component must decide the clash.
+        w.step()
+        assertTrue(w.entities.clashes.isEmpty())
+        narrow.x = Int.MAX_VALUE - 25 * Fixed.ONE
+        w.step()
+        assertTrue(split.cancelled && narrow.cancelled)
+    }
+
     @Test fun launchFacingAndLocalcoordControlClashGeometry() {
         val mirrored=fight();mirrored.p1.facingRight=false
         val a=spawn(mirrored,anim=206);val b=spawn(mirrored,mirrored.p2,x=-15,anim=204)

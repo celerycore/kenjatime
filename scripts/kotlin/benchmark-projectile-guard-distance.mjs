@@ -4,9 +4,10 @@ import { pathToFileURL } from 'node:url';
 import { performance } from 'node:perf_hooks';
 
 const [before, after, mode = 'guard'] = process.argv.slice(2);
-assert.ok(before && after && ['guard', 'clash', 'contact'].includes(mode),
-    'Pass paths to equivalent baseline and candidate Wasm modules, followed by guard, clash, or contact.');
-const clashes = mode === 'clash';
+assert.ok(before && after && ['guard', 'clash', 'multi-clash', 'contact'].includes(mode),
+    'Pass paths to equivalent baseline and candidate Wasm modules, followed by guard, clash, multi-clash, or contact.');
+const clashes = mode === 'clash' || mode === 'multi-clash';
+const defenseBoxes = mode === 'multi-clash' ? 8 : 1;
 const boxes = mode === 'contact' ? 8 : 1;
 const attacks = boxes === 1 ? 'Clsn1[0] = -8,-24,8,0' : Array.from({length: boxes}, (_, index) => {
     const y = -3 * index;
@@ -20,8 +21,11 @@ Clsn2[0] = -12,-48,12,0
 [Begin Action 1]
 Clsn1Default: ${boxes}
 ${attacks}
-Clsn2Default: 1
-Clsn2[0] = -8,-24,8,0
+Clsn2Default: ${defenseBoxes}
+${Array.from({length: defenseBoxes}, (_, i) => {
+    const height = 24 / defenseBoxes;
+    return `Clsn2[${i}] = -8,${i * height - 24},8,${(i + 1) * height - 24}`;
+}).join('\n')}
 0,1,0,0,-1`;
 const idle = '[Statedef 0]\ntype=S\nmovetype=I\nphysics=N\nanim=0\nctrl=0';
 const frames = 800;
@@ -75,7 +79,7 @@ for (const projectiles of [16, 256]) {
         for (const [index, result] of results.entries()) samples[index].push(result.msPerTick);
     }
     const [baseline, candidate] = samples.map(sample => sample.sort((a, b) => a - b)[Math.floor(trials / 2)]);
-    console.log(`${projectiles} moving projectiles, ${clashes ? 'two teams' : 'one team'}, ${boxes} attack boxes per shot, ` +
+    console.log(`${projectiles} moving projectiles, ${clashes ? 'two teams' : 'one team'}, ${boxes} attack and ${defenseBoxes} clash boxes per shot, ` +
         `${frames} ticks per trial, ${trials} trials. ` +
         `Median ${baseline.toFixed(3)} → ${candidate.toFixed(3)} ms/tick (${(baseline / candidate).toFixed(2)}×). ` +
         'Final states match.');

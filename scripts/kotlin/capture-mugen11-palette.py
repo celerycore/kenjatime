@@ -40,6 +40,11 @@ ORIGIN_MARKERS = dict(zip(
     PROJECTILE_MARKERS.values(),
 ))
 ORIGIN_CASES = ("projectile-origin", "projectile-origin-shifted")
+CASE_MARKERS = {
+    "projectile-lifecycle": PROJECTILE_MARKERS,
+    **dict.fromkeys(ORIGIN_CASES, ORIGIN_MARKERS),
+    **dict.fromkeys(PAUSE_CASES, PAUSE_MARKERS),
+}
 SCREEN_OFFSETS = {"left": 24, "right": -24, "front": 58, "back": -58}
 
 
@@ -430,11 +435,9 @@ def main():
             for case in ("hit", "guard", "projectile", "moving-projectile", "projectile-lifecycle", *ORIGIN_CASES, *PAUSE_CASES):
                 if case != "guard":
                     prepare(game, case)
-                markers = ORIGIN_MARKERS if case in ORIGIN_CASES else (
-                    PROJECTILE_MARKERS if case == "projectile-lifecycle" else PAUSE_MARKERS if case in PAUSE_CASES else None)
-                traces[case] = capture(game, case in ("guard", "projectile-guard-pause"), root / f"{case}.log", markers=markers,
+                traces[case] = capture(game, case in ("guard", "projectile-guard-pause"), root / f"{case}.log", markers=CASE_MARKERS.get(case),
                                        track_fighters=case in ORIGIN_CASES)
-                if args.wasm and case not in PAUSE_CASES:
+                if args.wasm:
                     verifier = Path(__file__).with_name("verify-mugen11-palette.mjs")
                     subprocess.run(["node", "--experimental-wasm-modules", str(verifier), str(game),
                                     str(args.wasm), case, str(args.expected)], check=True, stdout=sys.stderr)
@@ -454,10 +457,11 @@ def main():
             launch = next(i for i, frame in enumerate(trace) if frame["attackerRgb"] == ATTACKER[1])
             reaction = DEFENDER[2] if case == "projectile-guard-pause" else DEFENDER[1]
             window = trace[launch - 1:launch + 24]
-            pauses[case] = [frame["projectiles"] for frame in window]
-            print(f"Native {case}: " + json.dumps(pauses[case]), file=sys.stderr, flush=True)
-            if not any(frame["defenderRgb"] == reaction for frame in window):
+            reaction_index = next((i for i, frame in enumerate(window) if frame["defenderRgb"] == reaction), None)
+            if reaction_index is None:
                 raise RuntimeError(f"Missing native {case} reaction: {window}")
+            pauses[case] = {"reactionTick": reaction_index - 1, "frames": [frame["projectiles"] for frame in window]}
+            print(f"Native {case}: " + json.dumps(pauses[case]), file=sys.stderr, flush=True)
         windows = {case: contact_window(case, frames) for case, frames in traces.items()}
         timing = {
             case: impact_index(case, frames) - next(
@@ -473,6 +477,8 @@ def main():
                 raise RuntimeError(f"Native launch to contact timing differs from the saved trace: {timing}")
             if expected["projectileLifecycle"] != lifecycle:
                 raise RuntimeError(f"Native projectile removal frames differ from the saved trace: {lifecycle}")
+            if expected["projectilePauses"] != pauses:
+                raise RuntimeError(f"Native projectile contact pause frames differ from the saved trace: {pauses}")
             if expected["projectileOrigins"] != origins:
                 raise RuntimeError(f"Native projectile origins differ from the saved trace: {origins}")
         print("Native launch to contact ticks: " + json.dumps(timing), file=sys.stderr)

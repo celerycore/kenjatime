@@ -58,6 +58,12 @@ class MugenCoordinates(val width: Int) {
 /** Scaling is fixed for a projectile's current AIR element. Only its origin moves. */
 internal class ScaledBoxOffsets(private val left: Long, private val top: Long,
                                 private val right: Long, private val bottom: Long) {
+    val hasArea: Boolean get() = left < right && top < bottom
+
+    fun union(other: ScaledBoxOffsets) = ScaledBoxOffsets(
+        minOf(left, other.left), minOf(top, other.top), maxOf(right, other.right), maxOf(bottom, other.bottom)
+    )
+
     inline fun <T> translate(x: Int, y: Int, result: (Int, Int, Int, Int) -> T): T =
         result(translateAxis(x, left), translateAxis(y, top), translateAxis(x, right), translateAxis(y, bottom))
 
