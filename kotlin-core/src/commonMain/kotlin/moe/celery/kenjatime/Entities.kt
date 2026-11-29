@@ -115,7 +115,7 @@ class CoreProjectile(
     internal var advancedInContactPhase = false
     private var advancedOnce = false
     private var removedByHit = false
-    private var expiredOnUpdate = false
+    private var timerExpired = ticksLeft == 0
     private var nextRemovalAction: AirAction? = null
     private var finalFrameOnly = false
     private data class ProjectileBox(val attack: Boolean, val offsets: ScaledBoxOffsets)
@@ -132,15 +132,16 @@ class CoreProjectile(
         if(!alive)return false
         if(hitPauseLeft > 0) { hitPauseLeft--;return false }
         if(missTimeLeft > 0)missTimeLeft--
-        move()
-        // Move using this tick's velocity, then accelerate and multiply for
-        // the next tick. Conversion back to fixed point happens once.
-        vx=((vx.toLong()+accelerationX).toDouble()*multiplierX).toInt()
-        vy=((vy.toLong()+accelerationY).toDouble()*multiplierY).toInt()
+        advanceFlight()
         if (!owner.definition.authoredCns || advancedOnce) action.advance()
         advancedOnce = true
-        if (ticksLeft > 0 && --ticksLeft == 0) expiredOnUpdate = true
+        if (ticksLeft > 0 && --ticksLeft == 0) timerExpired = true
         return true
+    }
+    private fun advanceFlight() {
+        move()
+        vx=((vx.toLong()+accelerationX).toDouble()*multiplierX).toInt()
+        vy=((vy.toLong()+accelerationY).toDouble()*multiplierY).toInt()
     }
     private fun move() {
         x = (x.toLong() + vx).coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
@@ -222,7 +223,7 @@ class CoreProjectile(
             else -> removal?.expired
         } ?: -1
         if (animation < 0) {
-            finalFrameOnly = owner.definition.mugen11Timing && expiredOnUpdate && !cancelled && !removedByHit
+            finalFrameOnly = owner.definition.mugen11Timing && timerExpired && advancedOnce && !cancelled && !removedByHit
             return finalFrameOnly
         }
         val next = owner.definition.animations[animation]
@@ -232,6 +233,7 @@ class CoreProjectile(
         }
         // The active pose is still displayed on the tick that removed the shot.
         nextRemovalAction = next.takeUnless { it === action.action }
+        if (timerExpired && !advancedOnce && nextRemovalAction != null) return advanceRemoval()
         if (nextRemovalAction == null) useRemovalVelocity()
         return nextRemovalAction != null || !action.finished
     }
@@ -243,9 +245,15 @@ class CoreProjectile(
     internal fun advanceRemoval(): Boolean {
         if (finalFrameOnly) return false
         nextRemovalAction?.let {
-            // On a terminal 1.1 hit or guard, the first hit-animation pose is
-            // one flight step ahead. Later poses move with remvelocity.
-            if (removedByHit && owner.definition.mugen11Timing) move()
+            // The first 1.1 removal sprite is one flight step past a hit,
+            // or two past timed expiry, including acceleration between them.
+            if (owner.definition.mugen11Timing && !cancelled) {
+                if (removedByHit) move()
+                else if (timerExpired) {
+                    advanceFlight()
+                    move()
+                }
+            }
             useRemovalVelocity()
             action = AirAnimationPlayer(it)
             nextRemovalAction = null
@@ -366,7 +374,10 @@ class CoreEntities(private val match: DeterministicFight) {
                     errors.add("Invalid Projectile motion, lifetime, hit allowance, priority, scale or attack multiplier")
                     continue
                 }
-                if(request.lifeTime == 0)continue
+                if (request.lifeTime == 0) {
+                    val expiry = request.removal?.expired ?: -1
+                    if (!owner.definition.mugen11Timing || expiry < 0 || expiry == request.animation) continue
+                }
                 if (projectiles.size + projectileRemovals.size >= maxProjectiles) {
                     errors.add("Projectile resource limit exceeded")
                     continue

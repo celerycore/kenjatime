@@ -70,6 +70,20 @@
       ]
     }
   },
+  "projectileTimedMotionWorkflowRun": "https://github.com/celerycore/kenjatime/actions/runs/46210915954",
+  "projectileTimedMotion": [
+    {},
+    {"accelerated":80.5,"instant-end":20.5,"linear":-97,"plain":-32.5},
+    {"accelerated":77.5,"instant-end":17.5,"linear":-94,"plain":-35.5},
+    {"accelerated":73.5,"instant-end":14.5,"linear":-91,"plain":-38.5},
+    {"accelerated-end":62.5,"linear":-88,"plain":-41.5},
+    {"accelerated-end":64.5,"linear-end":-82},
+    {"accelerated-end":66.5,"linear-end":-81},
+    {"linear-end":-80},
+    {},
+    {},
+    {}
+  ],
   "projectileLifecycleAnchor": "One tick before the first displayed windup sprite",
   "projectileOriginsAnchor": "Horizontal positions relative to the fighters' starting midpoint",
   "projectileOrigins": {

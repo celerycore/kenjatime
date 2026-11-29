@@ -17,7 +17,7 @@ internal class CoreHitOverrides {
     }
     fun matching(hit: HitDefinition): CoreHitOverride? {
         if(slots.all { it == null })return null
-        val attribute=CoreHitAttribute.parse(hit.attr)
+        val attribute=hit.attribute()
         return slots.firstOrNull { it != null && it.attribute.matches(attribute) }
     }
     fun execute(actor: FightingCharacter,controller: StateController,errors: MutableSet<String>) {

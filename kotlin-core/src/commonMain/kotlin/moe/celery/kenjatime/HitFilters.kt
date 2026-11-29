@@ -55,7 +55,7 @@ internal class CoreHitFilters {
     }
     fun allows(hit: HitDefinition,errors: MutableSet<String>): Boolean {
         if(slots.all { it == null })return true
-        val attribute=try { CoreHitAttribute.parse(hit.attr) }
+        val attribute=try { hit.attribute() }
         catch(e: IllegalArgumentException) {
             errors.add("Invalid incoming hit attribute: ${e.message}")
             return false

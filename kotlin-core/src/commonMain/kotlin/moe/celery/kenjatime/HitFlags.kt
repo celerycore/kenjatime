@@ -13,8 +13,8 @@ internal object CoreHitFlags {
         return flags
     }
 
-    fun allows(raw: String,actor: FightingCharacter,errors: MutableSet<String>): Boolean {
-        val flags=parse(raw,errors) ?: return false
+    fun allows(hit: HitDefinition,actor: FightingCharacter,errors: MutableSet<String>): Boolean {
+        val flags=hit.flags(errors) ?: return false
         val gettingHit=actor.moveType == "H"
         // Guard common states also use MoveType H, but are not combo follow-ups.
         val guarding=actor.stateNo == 120 || actor.stateNo in 130..132 ||

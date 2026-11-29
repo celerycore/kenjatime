@@ -19,7 +19,7 @@ internal class CoreReversals(private val fight: DeterministicFight) {
         val hit=attacker.activeHitDef ?: return false
         if(!ready(reverser) || !ready(attacker) || fight.pauses.unhittable(attacker) ||
             !reverser.canReverse(attacker.id) || !attacker.canHit(reverser.id))return false
-        val attr=try {CoreHitAttribute.parse(hit.attr)} catch(e: IllegalArgumentException) {
+        val attr=try {hit.attribute()} catch(e: IllegalArgumentException) {
             fight.issues.add("Invalid reversed attack attribute: ${e.message}");return false
         }
         return reversal.attribute.matches(attr)

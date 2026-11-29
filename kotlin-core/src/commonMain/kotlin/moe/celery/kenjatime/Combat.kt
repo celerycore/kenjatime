@@ -57,6 +57,15 @@ data class HitDefinition(
     val presentation: ContactPresentation = ContactPresentation.EMPTY,
     val impactPalette: CorePaletteEffect? = null,
 ) {
+    // Each hit keeps its own parsed inputs. Eligibility still depends on the
+    // current target, and a data-class copy starts with its new authored values.
+    private var contactFlags: String? = null
+    private var contactAttribute: CoreHitAttribute? = null
+    internal fun flags(errors: MutableSet<String>): String? =
+        contactFlags ?: CoreHitFlags.parse(hitFlag, errors).also { contactFlags = it }
+    internal fun attribute(): CoreHitAttribute =
+        contactAttribute ?: CoreHitAttribute.parse(attr).also { contactAttribute = it }
+
     init { require(capturedAttackMultiplier == null || capturedAttackMultiplier in 0.0..Float.MAX_VALUE.toDouble()) {
         "Invalid captured attack multiplier"
     } }
@@ -1315,7 +1324,7 @@ class FightingCharacter(
             (world?.issues ?: evaluationIssues).add("Invalid incoming hit attribute: ${e.message}")
             return false
         }
-        return CoreHitFlags.allows(hit.hitFlag,this,world?.issues ?: evaluationIssues)
+        return CoreHitFlags.allows(hit,this,world?.issues ?: evaluationIssues)
     }
     fun receiveHit(hit: HitDefinition, attackerFacingRight: Boolean, guarded: Boolean = false,
                    attacker: FightingCharacter? = null, projectile: CoreProjectile? = null) {

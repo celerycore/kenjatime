@@ -88,6 +88,8 @@ def timed_controllers(side):
 type = Projectile
 trigger1 = Time = 0
 projid = {anim}
+attr = S,SP
+damage = 10,0
 projanim = {anim}
 projremanim = {end}
 offset = {offset},0
@@ -313,7 +315,9 @@ Clsn1[0] = -8,-48,8,0
         if timed:
             for i in range(len(TIMED_MARKERS)):
                 duration = 3 if i % 2 else -1
-                actions += f"\n[Begin Action {260 + i}]\n0,{4 + i},0,-82,{duration}\n"
+                # The zero-lifetime shot spawns inside P2's hurtbox.
+                attack = "Clsn1Default: 1\nClsn1[0] = -8,-48,8,0\n" if i == 4 else ""
+                actions += f"\n[Begin Action {260 + i}]\n{attack}0,{4 + i},0,-82,{duration}\n"
         if lifecycle:
             actions += lifecycle_air()
         if origin:
@@ -442,6 +446,13 @@ def contact_window(case, frames):
             for frame in frames[impact - 1:impact + 14]]
 
 
+def projectile_window(frames, ticks):
+    launch = next(i for i, frame in enumerate(frames) if frame["attackerRgb"] == ATTACKER[1])
+    if launch == 0 or launch + ticks > len(frames):
+        raise RuntimeError("Incomplete projectile trace around the first windup frame")
+    return frames[launch - 1:launch + ticks]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path, help="Original MUGEN 1.1b1 ZIP")
@@ -467,30 +478,25 @@ def main():
                     prepare(game, case)
                 traces[case] = capture(game, case in ("guard", "projectile-guard-pause"), root / f"{case}.log", markers=CASE_MARKERS.get(case),
                                        track_fighters=case in ORIGIN_CASES)
-                if args.wasm and case != TIMED_CASE:
+                if args.wasm:
                     verifier = Path(__file__).with_name("verify-mugen11-palette.mjs")
                     subprocess.run(["node", "--experimental-wasm-modules", str(verifier), str(game),
                                     str(args.wasm), case, str(args.expected)], check=True, stdout=sys.stderr)
         finally:
             subprocess.run(["wineserver", "-k"], check=False, timeout=10)
-        lifecycle = traces.pop("projectile-lifecycle")
-        launch = next(i for i, frame in enumerate(lifecycle) if frame["attackerRgb"] == ATTACKER[1])
-        lifecycle = [frame["projectiles"] for frame in lifecycle[launch - 1:launch + 12]]
-        timed = traces.pop(TIMED_CASE)
-        launch = next(i for i, frame in enumerate(timed) if frame["attackerRgb"] == ATTACKER[1])
-        timed = [frame["projectiles"] for frame in timed[launch - 1:launch + 10]]
+        lifecycle = [frame["projectiles"] for frame in projectile_window(traces.pop("projectile-lifecycle"), 12)]
+        timed_window = projectile_window(traces.pop(TIMED_CASE), 10)
+        if any(frame["defenderRgb"] != DEFENDER[0] for frame in timed_window):
+            raise RuntimeError(f"Native zero-lifetime projectile changed the defender pose: {timed_window}")
+        timed = [frame["projectiles"] for frame in timed_window]
         print("Native timed motion: " + json.dumps(timed), file=sys.stderr, flush=True)
         origins = {}
         for case in ORIGIN_CASES:
-            trace = traces.pop(case)
-            launch = next(i for i, frame in enumerate(trace) if frame["attackerRgb"] == ATTACKER[1])
-            origins[case] = [frame["projectiles"] for frame in trace[launch - 1:launch + 6]]
+            origins[case] = [frame["projectiles"] for frame in projectile_window(traces.pop(case), 6)]
         pauses = {}
         for case in PAUSE_CASES:
-            trace = traces.pop(case)
-            launch = next(i for i, frame in enumerate(trace) if frame["attackerRgb"] == ATTACKER[1])
             reaction = DEFENDER[2] if case == "projectile-guard-pause" else DEFENDER[1]
-            window = trace[launch - 1:launch + 24]
+            window = projectile_window(traces.pop(case), 24)
             reaction_index = next((i for i, frame in enumerate(window) if frame["defenderRgb"] == reaction), None)
             if reaction_index is None:
                 raise RuntimeError(f"Missing native {case} reaction: {window}")
@@ -511,6 +517,8 @@ def main():
                 raise RuntimeError(f"Native launch to contact timing differs from the saved trace: {timing}")
             if expected["projectileLifecycle"] != lifecycle:
                 raise RuntimeError(f"Native projectile removal frames differ from the saved trace: {lifecycle}")
+            if expected["projectileTimedMotion"] != timed:
+                raise RuntimeError(f"Native timed projectile motion differs from the saved trace: {timed}")
             if expected["projectilePauses"] != pauses:
                 raise RuntimeError(f"Native projectile contact pause frames differ from the saved trace: {pauses}")
             if expected["projectileOrigins"] != origins:
