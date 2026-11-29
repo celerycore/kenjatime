@@ -50,7 +50,10 @@ SAME_ACTION_MARKERS.update({
     "to-hold-1": (93, 21, 181), "to-hold-2": (18, 210, 144),
     "in-hold-1": (172, 39, 71), "in-hold-2": (221, 110, 53),
 })
+HELD_END_CASE = "projectile-held-removal"
+HELD_END_MARKERS = {**TIMED_MARKERS, "accelerated-hold": (93, 21, 181), "instant-hold": (18, 210, 144)}
 CASE_MARKERS = {
+    HELD_END_CASE: HELD_END_MARKERS,
     SAME_ACTION_CASE: SAME_ACTION_MARKERS,
     TIMED_CASE: TIMED_MARKERS,
     "projectile-lifecycle": PROJECTILE_MARKERS,
@@ -198,10 +201,11 @@ def prepare(game, case):
     lifecycle = case == "projectile-lifecycle"
     pause = case in PAUSE_CASES
     origin = case in ORIGIN_CASES
-    timed = case == TIMED_CASE
+    timed = case in (TIMED_CASE, HELD_END_CASE)
     paired_controllers = {
         SAME_ACTION_CASE: same_action_controllers,
         TIMED_CASE: timed_controllers,
+        HELD_END_CASE: timed_controllers,
         "projectile-lifecycle": lifecycle_controllers,
         **dict.fromkeys(ORIGIN_CASES, origin_controllers),
     }.get(case)
@@ -351,9 +355,14 @@ Clsn1[0] = -8,-48,8,0
         if timed:
             for i in range(len(TIMED_MARKERS)):
                 duration = 3 if i % 2 else -1
+                if case == HELD_END_CASE and i == 1:
+                    duration = -1
                 # The zero-lifetime shot spawns inside P2's hurtbox.
                 attack = "Clsn1Default: 1\nClsn1[0] = -8,-48,8,0\n" if i == 4 else ""
                 actions += f"\n[Begin Action {260 + i}]\n{attack}0,{4 + i},0,-82,{duration}\n"
+                if case == HELD_END_CASE and i in (3, 5):
+                    held_sprite = 11 if i == 3 else 12
+                    actions += f"0,{held_sprite},0,-82,-1\n"
         if lifecycle:
             actions += lifecycle_air()
         if origin:
@@ -509,12 +518,12 @@ def main():
         expected = json.loads(args.expected.read_text()) if args.expected else {}
         traces = {}
         try:
-            for case in ("hit", "guard", "projectile", "moving-projectile", "projectile-lifecycle", *ORIGIN_CASES, *PAUSE_CASES, TIMED_CASE, SAME_ACTION_CASE):
+            for case in ("hit", "guard", "projectile", "moving-projectile", "projectile-lifecycle", *ORIGIN_CASES, *PAUSE_CASES, TIMED_CASE, SAME_ACTION_CASE, HELD_END_CASE):
                 if case != "guard":
                     prepare(game, case)
                 traces[case] = capture(game, case in ("guard", "projectile-guard-pause"), root / f"{case}.log", markers=CASE_MARKERS.get(case),
                                        track_fighters=case in ORIGIN_CASES)
-                if args.wasm:
+                if args.wasm and case != HELD_END_CASE:
                     verifier = Path(__file__).with_name("verify-mugen11-palette.mjs")
                     subprocess.run(["node", "--experimental-wasm-modules", str(verifier), str(game),
                                     str(args.wasm), case, str(args.expected)], check=True, stdout=sys.stderr)
@@ -528,6 +537,11 @@ def main():
         print("Native timed motion: " + json.dumps(timed), file=sys.stderr, flush=True)
         reused = [frame["projectiles"] for frame in projectile_window(traces.pop(SAME_ACTION_CASE), 16)]
         print("Native reused action: " + json.dumps(reused), file=sys.stderr, flush=True)
+        held_window = projectile_window(traces.pop(HELD_END_CASE), 16)
+        if any(frame["defenderRgb"] != DEFENDER[0] for frame in held_window):
+            raise RuntimeError(f"Native held removal changed the defender pose: {held_window}")
+        held = [frame["projectiles"] for frame in held_window]
+        print("Native held removal: " + json.dumps(held), file=sys.stderr, flush=True)
         origins = {}
         for case in ORIGIN_CASES:
             origins[case] = [frame["projectiles"] for frame in projectile_window(traces.pop(case), 6)]
@@ -569,7 +583,8 @@ def main():
         print("Native projectile origins: " + json.dumps(origins), file=sys.stderr)
         print(json.dumps({"referenceSha256": ARCHIVE_SHA, "duration": 4, "hitPause": 8,
                           "add": ADD, "mul": MUL, "traces": traces, "projectileLifecycle": lifecycle,
-                          "projectileOrigins": origins, "projectilePauses": pauses, "projectileTimedMotion": timed, "projectileSameAction": reused}, indent=2))
+                          "projectileOrigins": origins, "projectilePauses": pauses, "projectileTimedMotion": timed, "projectileSameAction": reused,
+                          "projectileHeldRemoval": held}, indent=2))
 
 
 if __name__ == "__main__":
