@@ -523,7 +523,7 @@ def main():
                     prepare(game, case)
                 traces[case] = capture(game, case in ("guard", "projectile-guard-pause"), root / f"{case}.log", markers=CASE_MARKERS.get(case),
                                        track_fighters=case in ORIGIN_CASES)
-                if args.wasm and case != HELD_END_CASE:
+                if args.wasm:
                     verifier = Path(__file__).with_name("verify-mugen11-palette.mjs")
                     subprocess.run(["node", "--experimental-wasm-modules", str(verifier), str(game),
                                     str(args.wasm), case, str(args.expected)], check=True, stdout=sys.stderr)
@@ -569,6 +569,8 @@ def main():
                 raise RuntimeError(f"Native launch to contact timing differs from the saved trace: {timing}")
             if expected["projectileLifecycle"] != lifecycle:
                 raise RuntimeError(f"Native projectile removal frames differ from the saved trace: {lifecycle}")
+            if expected["projectileHeldRemoval"] != held:
+                raise RuntimeError(f"Native held projectile removal differs from the saved trace: {held}")
             if expected["projectileSameAction"] != reused:
                 raise RuntimeError(f"Native reused projectile action differs from the saved trace: {reused}")
             if expected["projectileTimedMotion"] != timed:

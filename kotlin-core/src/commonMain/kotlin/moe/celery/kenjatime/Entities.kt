@@ -232,9 +232,9 @@ class CoreProjectile(
             errors.add("Projectile removal animation missing: $animation")
             return false
         }
-        // A reused action with a held element has no removal cycle in 1.1,
-        // even when the timer expires before the held element is reached.
-        if (timedExpiry && next === action.action && next.timing.duration == null) {
+        // MUGEN 1.1 skips a timed removal action containing a held element,
+        // including any finite opening frames. Keep the final flight pose for this tick.
+        if (timedExpiry && next.timing.duration == null) {
             finalFrameOnly = advancedOnce
             return finalFrameOnly
         }
@@ -391,7 +391,11 @@ class CoreEntities(private val match: DeterministicFight) {
                 if (request.lifeTime == 0) {
                     val expiry = request.removal?.expired ?: -1
                     if (!owner.definition.mugen11Timing || expiry < 0) continue
-                    if (expiry == request.animation && owner.definition.animations[expiry]?.timing?.duration == null) continue
+                    val animations = owner.definition.animations
+                    val end = animations[expiry]
+                    val missingReusedAction = end == null && expiry == request.animation
+                    val invisibleAtLaunch = end != null && end.timing.duration == null && request.animation in animations
+                    if (missingReusedAction || invisibleAtLaunch) continue
                 }
                 if (projectiles.size + projectileRemovals.size >= maxProjectiles) {
                     errors.add("Projectile resource limit exceeded")
