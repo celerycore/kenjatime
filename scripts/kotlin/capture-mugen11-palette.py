@@ -34,6 +34,12 @@ PROJECTILE_MARKERS = {
     "cancelled-right": (222, 76, 142),
 }
 PAUSE_CASES = ("projectile-hit-pause", "projectile-guard-pause")
+HELD_HIT = "projectile-held-hit"
+HELD_GUARD = "projectile-held-guard"
+HELD_CLASH = "projectile-held-clash"
+CONTACT_CASES = (*PAUSE_CASES, HELD_HIT, HELD_GUARD)
+GUARD_CASES = ("guard", "projectile-guard-pause", HELD_GUARD)
+LIFECYCLE_CASES = ("projectile-lifecycle", HELD_CLASH)
 PAUSE_MARKERS = dict(zip(("flight-1", "flight-2", "removal-1", "removal-2"), PROJECTILE_MARKERS.values()))
 ORIGIN_MARKERS = dict(zip(
     ("p1-right", "p2-right", "left", "right", "p1-left", "p2-left", "front", "back"),
@@ -56,9 +62,9 @@ CASE_MARKERS = {
     HELD_END_CASE: HELD_END_MARKERS,
     SAME_ACTION_CASE: SAME_ACTION_MARKERS,
     TIMED_CASE: TIMED_MARKERS,
-    "projectile-lifecycle": PROJECTILE_MARKERS,
+    **dict.fromkeys(LIFECYCLE_CASES, PROJECTILE_MARKERS),
     **dict.fromkeys(ORIGIN_CASES, ORIGIN_MARKERS),
-    **dict.fromkeys(PAUSE_CASES, PAUSE_MARKERS),
+    **dict.fromkeys(CONTACT_CASES, PAUSE_MARKERS),
 }
 SCREEN_OFFSETS = {"left": 24, "right": -24, "front": 58, "back": -58}
 
@@ -155,7 +161,7 @@ sparkno = -1
     )
 
 
-def lifecycle_air():
+def lifecycle_air(held_clash):
     actions = []
     for index, (action, y) in enumerate([(210, -75), (211, -75), (220, -75), (221, -75),
                                         (230, -35), (231, -35), (240, 20), (241, 20)]):
@@ -165,7 +171,12 @@ def lifecycle_air():
             240: "Clsn2Default: 1\nClsn2[0] = -8,-12,8,0\n",
         }.get(action, "")
         duration = -1 if action % 10 == 0 else 3
-        actions.append(f"\n[Begin Action {action}]\n{boxes}0,{index + 4},0,{y},{duration}\n")
+        if held_clash and action == 231:
+            duration = -1
+        element = f"0,{index + 4},0,{y},{duration}\n"
+        if held_clash and action == 241:
+            element += f"0,{index + 4},0,{y},-1\n"
+        actions.append(f"\n[Begin Action {action}]\n{boxes}{element}")
     return "".join(actions)
 
 
@@ -198,15 +209,15 @@ def prepare(game, case):
     cfg.write_text(config, encoding="latin-1")
 
     constants = (game / "chars/kfm/kfm.cns").read_bytes()
-    lifecycle = case == "projectile-lifecycle"
-    pause = case in PAUSE_CASES
+    lifecycle = case in LIFECYCLE_CASES
+    pause = case in CONTACT_CASES
     origin = case in ORIGIN_CASES
     timed = case in (TIMED_CASE, HELD_END_CASE)
     paired_controllers = {
         SAME_ACTION_CASE: same_action_controllers,
         TIMED_CASE: timed_controllers,
         HELD_END_CASE: timed_controllers,
-        "projectile-lifecycle": lifecycle_controllers,
+        **dict.fromkeys(LIFECYCLE_CASES, lifecycle_controllers),
         **dict.fromkeys(ORIGIN_CASES, origin_controllers),
     }.get(case)
     defense = "Clsn2Default: 1\nClsn2[0] = -12,-48,12,0\n"
@@ -335,7 +346,9 @@ Clsn1[0] = -8,-48,8,0
 0,1,0,-75,-1
 """
         if pause:
-            actions += """
+            first_end_time = -1 if case == HELD_GUARD else 1
+            second_end_time = -1 if case == HELD_HIT else 2
+            actions += f"""
 [Begin Action 220]
 Clsn1Default: 1
 Clsn1[0] = -8,-48,8,0
@@ -343,8 +356,8 @@ Clsn1[0] = -8,-48,8,0
 0,5,0,-75,-1
 
 [Begin Action 221]
-0,6,0,-75,1
-0,7,0,-75,2
+0,6,0,-75,{first_end_time}
+0,7,0,-75,{second_end_time}
 """
         if case == SAME_ACTION_CASE:
             for anim, first in ((270, 4), (271, 7)):
@@ -364,7 +377,7 @@ Clsn1[0] = -8,-48,8,0
                     held_sprite = 11 if i == 3 else 12
                     actions += f"0,{held_sprite},0,-82,-1\n"
         if lifecycle:
-            actions += lifecycle_air()
+            actions += lifecycle_air(case == HELD_CLASH)
         if origin:
             actions += "".join(f"\n[Begin Action {250 + index}]\n0,{4 + index},0,0,-1\n"
                                for index in range(len(ORIGIN_MARKERS)))
@@ -518,12 +531,12 @@ def main():
         expected = json.loads(args.expected.read_text()) if args.expected else {}
         traces = {}
         try:
-            for case in ("hit", "guard", "projectile", "moving-projectile", "projectile-lifecycle", *ORIGIN_CASES, *PAUSE_CASES, TIMED_CASE, SAME_ACTION_CASE, HELD_END_CASE):
+            for case in ("hit", "guard", "projectile", "moving-projectile", "projectile-lifecycle", *ORIGIN_CASES, *CONTACT_CASES, TIMED_CASE, SAME_ACTION_CASE, HELD_END_CASE, HELD_CLASH):
                 if case != "guard":
                     prepare(game, case)
-                traces[case] = capture(game, case in ("guard", "projectile-guard-pause"), root / f"{case}.log", markers=CASE_MARKERS.get(case),
+                traces[case] = capture(game, case in GUARD_CASES, root / f"{case}.log", markers=CASE_MARKERS.get(case),
                                        track_fighters=case in ORIGIN_CASES)
-                if args.wasm:
+                if args.wasm and case not in (HELD_HIT, HELD_GUARD, HELD_CLASH):
                     verifier = Path(__file__).with_name("verify-mugen11-palette.mjs")
                     subprocess.run(["node", "--experimental-wasm-modules", str(verifier), str(game),
                                     str(args.wasm), case, str(args.expected)], check=True, stdout=sys.stderr)
@@ -545,9 +558,11 @@ def main():
         origins = {}
         for case in ORIGIN_CASES:
             origins[case] = [frame["projectiles"] for frame in projectile_window(traces.pop(case), 6)]
+        clash = [frame["projectiles"] for frame in projectile_window(traces.pop(HELD_CLASH), 12)]
+        print("Native held clash: " + json.dumps(clash), file=sys.stderr, flush=True)
         pauses = {}
-        for case in PAUSE_CASES:
-            reaction = DEFENDER[2] if case == "projectile-guard-pause" else DEFENDER[1]
+        for case in CONTACT_CASES:
+            reaction = DEFENDER[2] if case in GUARD_CASES else DEFENDER[1]
             window = projectile_window(traces.pop(case), 24)
             reaction_index = next((i for i, frame in enumerate(window) if frame["defenderRgb"] == reaction), None)
             if reaction_index is None:
@@ -575,7 +590,7 @@ def main():
                 raise RuntimeError(f"Native reused projectile action differs from the saved trace: {reused}")
             if expected["projectileTimedMotion"] != timed:
                 raise RuntimeError(f"Native timed projectile motion differs from the saved trace: {timed}")
-            if expected["projectilePauses"] != pauses:
+            if any(expected["projectilePauses"][k] != pauses[k] for k in PAUSE_CASES):
                 raise RuntimeError(f"Native projectile contact pause frames differ from the saved trace: {pauses}")
             if expected["projectileOrigins"] != origins:
                 raise RuntimeError(f"Native projectile origins differ from the saved trace: {origins}")
@@ -586,7 +601,7 @@ def main():
         print(json.dumps({"referenceSha256": ARCHIVE_SHA, "duration": 4, "hitPause": 8,
                           "add": ADD, "mul": MUL, "traces": traces, "projectileLifecycle": lifecycle,
                           "projectileOrigins": origins, "projectilePauses": pauses, "projectileTimedMotion": timed, "projectileSameAction": reused,
-                          "projectileHeldRemoval": held}, indent=2))
+                          "projectileHeldRemoval": held, "projectileHeldClash": clash}, indent=2))
 
 
 if __name__ == "__main__":
