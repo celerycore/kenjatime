@@ -43,7 +43,11 @@ ORIGIN_CASES = ("projectile-origin", "projectile-origin-shifted")
 TIMED_CASE = "projectile-timed-motion"
 TIMED_MARKERS = dict(zip(("linear", "linear-end", "accelerated", "accelerated-end", "instant", "instant-end", "plain"),
                          PROJECTILE_MARKERS.values()))
+SAME_ACTION_CASE = "projectile-same-action"
+SAME_ACTION_MARKERS = dict(zip(("timed-1", "timed-2", "timed-3", "zero-1", "zero-2", "zero-3", "held", "zero-held"),
+                               PROJECTILE_MARKERS.values()))
 CASE_MARKERS = {
+    SAME_ACTION_CASE: SAME_ACTION_MARKERS,
     TIMED_CASE: TIMED_MARKERS,
     "projectile-lifecycle": PROJECTILE_MARKERS,
     **dict.fromkeys(ORIGIN_CASES, ORIGIN_MARKERS),
@@ -76,6 +80,22 @@ projremovetime = 4
 projedgebound = 120
 """
     return source
+
+
+def same_action_controllers(side):
+    specs = [(270, -72, 3, -1, 4), (271, -8, 2, -2, 0)] if side == 1 else [(272, -8, 2, -1, 3), (273, -76, 2, -1, 0)]
+    return "".join(f"""
+[State 200, reuse action {anim}]
+type = Projectile
+trigger1 = Time = 0
+projanim = {anim}
+projremanim = {anim}
+projid = {anim}
+projremovetime = {life}
+offset = {offset},0
+velocity = {flight},0
+remvelocity = {removal},0
+""" for anim, offset, flight, removal, life in specs)
 
 
 def timed_controllers(side):
@@ -174,6 +194,12 @@ def prepare(game, case):
     pause = case in PAUSE_CASES
     origin = case in ORIGIN_CASES
     timed = case == TIMED_CASE
+    paired_controllers = {
+        SAME_ACTION_CASE: same_action_controllers,
+        TIMED_CASE: timed_controllers,
+        "projectile-lifecycle": lifecycle_controllers,
+        **dict.fromkeys(ORIGIN_CASES, origin_controllers),
+    }.get(case)
     defense = "Clsn2Default: 1\nClsn2[0] = -12,-48,12,0\n"
     for side, colors in enumerate((ATTACKER, DEFENDER), start=1):
         name = f"ktpal{side}"
@@ -208,7 +234,7 @@ anim = probe.air
             f"\n[Statedef {state}]\ntype = S\nmovetype = {move}\nphysics = N\nanim = {anim}\nctrl = {ctrl}\nvelset = 0,0\n"
             f"[State {state}, hold]\ntype = Null\ntrigger1 = 1\n"
             + ("[State 0, arm]\ntype = ChangeState\ntrigger1 = RoundState = 2\nvalue = 190\n"
-               if (side == 1 or lifecycle or origin or timed) and state == 0 else "")
+               if (side == 1 or paired_controllers is not None) and state == 0 else "")
             for state, move, anim, ctrl in [(0, "I", 0, 1), (20, "I", 0, 1), (150, "H", 150, 0), (5000, "H", 5000, 0)]
         )
         contact = "HitDef\ntrigger1 = Time = 0\nattr = S,NA"
@@ -278,9 +304,8 @@ guard.velocity = 0
 sparkno = -1
 guard.sparkno = -1
 """
-        if lifecycle or origin or timed:
-            controllers = timed_controllers if timed else origin_controllers if origin else lifecycle_controllers
-            controller = controllers(side)
+        if paired_controllers is not None:
+            controller = paired_controllers(side)
             if side == 2:
                 attack_state = attack_state.replace("anim = 190", "anim = 0").replace("anim = 200", "anim = 0")
         (fighter / "probe.st").write_text(states + attack_state + controller, encoding="latin-1", newline="\r\n")
@@ -312,6 +337,10 @@ Clsn1[0] = -8,-48,8,0
 0,6,0,-75,1
 0,7,0,-75,2
 """
+        if case == SAME_ACTION_CASE:
+            for anim, first in ((270, 4), (271, 7)):
+                actions += f"\n[Begin Action {anim}]\n0,{first},0,-82,2\nLoopStart\n0,{first+1},0,-82,2\n0,{first+2},0,-82,2\n"
+            actions += "\n[Begin Action 272]\n0,10,0,-82,-1\n\n[Begin Action 273]\n0,11,0,-82,-1\n"
         if timed:
             for i in range(len(TIMED_MARKERS)):
                 duration = 3 if i % 2 else -1
@@ -473,12 +502,12 @@ def main():
         expected = json.loads(args.expected.read_text()) if args.expected else {}
         traces = {}
         try:
-            for case in ("hit", "guard", "projectile", "moving-projectile", "projectile-lifecycle", *ORIGIN_CASES, *PAUSE_CASES, TIMED_CASE):
+            for case in ("hit", "guard", "projectile", "moving-projectile", "projectile-lifecycle", *ORIGIN_CASES, *PAUSE_CASES, TIMED_CASE, SAME_ACTION_CASE):
                 if case != "guard":
                     prepare(game, case)
                 traces[case] = capture(game, case in ("guard", "projectile-guard-pause"), root / f"{case}.log", markers=CASE_MARKERS.get(case),
                                        track_fighters=case in ORIGIN_CASES)
-                if args.wasm:
+                if args.wasm and case != SAME_ACTION_CASE:
                     verifier = Path(__file__).with_name("verify-mugen11-palette.mjs")
                     subprocess.run(["node", "--experimental-wasm-modules", str(verifier), str(game),
                                     str(args.wasm), case, str(args.expected)], check=True, stdout=sys.stderr)
@@ -490,6 +519,8 @@ def main():
             raise RuntimeError(f"Native zero-lifetime projectile changed the defender pose: {timed_window}")
         timed = [frame["projectiles"] for frame in timed_window]
         print("Native timed motion: " + json.dumps(timed), file=sys.stderr, flush=True)
+        reused = [frame["projectiles"] for frame in projectile_window(traces.pop(SAME_ACTION_CASE), 16)]
+        print("Native reused action: " + json.dumps(reused), file=sys.stderr, flush=True)
         origins = {}
         for case in ORIGIN_CASES:
             origins[case] = [frame["projectiles"] for frame in projectile_window(traces.pop(case), 6)]
@@ -529,7 +560,7 @@ def main():
         print("Native projectile origins: " + json.dumps(origins), file=sys.stderr)
         print(json.dumps({"referenceSha256": ARCHIVE_SHA, "duration": 4, "hitPause": 8,
                           "add": ADD, "mul": MUL, "traces": traces, "projectileLifecycle": lifecycle,
-                          "projectileOrigins": origins, "projectilePauses": pauses, "projectileTimedMotion": timed}, indent=2))
+                          "projectileOrigins": origins, "projectilePauses": pauses, "projectileTimedMotion": timed, "projectileSameAction": reused}, indent=2))
 
 
 if __name__ == "__main__":
