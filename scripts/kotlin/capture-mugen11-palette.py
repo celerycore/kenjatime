@@ -37,8 +37,16 @@ PAUSE_CASES = ("projectile-hit-pause", "projectile-guard-pause")
 HELD_HIT = "projectile-held-hit"
 HELD_GUARD = "projectile-held-guard"
 HELD_CLASH = "projectile-held-clash"
-CONTACT_CASES = (*PAUSE_CASES, HELD_HIT, HELD_GUARD)
-GUARD_CASES = ("guard", "projectile-guard-pause", HELD_GUARD)
+HELD_HIT_LEADING = "projectile-held-hit-leading"
+HELD_GUARD_TRAILING = "projectile-held-guard-trailing"
+HELD_HIT_MIDDLE = "projectile-held-hit-middle"
+HELD_CONTACT_TIMES = {
+    HELD_HIT: [1, -1], HELD_GUARD: [-1, 2],
+    HELD_HIT_LEADING: [-1, 4], HELD_GUARD_TRAILING: [1, -1],
+    HELD_HIT_MIDDLE: [2, -1, 4],
+}
+CONTACT_CASES = (*PAUSE_CASES, *HELD_CONTACT_TIMES)
+GUARD_CASES = ("guard", "projectile-guard-pause", HELD_GUARD, HELD_GUARD_TRAILING)
 LIFECYCLE_CASES = ("projectile-lifecycle", HELD_CLASH)
 PAUSE_MARKERS = dict(zip(("flight-1", "flight-2", "removal-1", "removal-2"), PROJECTILE_MARKERS.values()))
 ORIGIN_MARKERS = dict(zip(
@@ -65,6 +73,7 @@ CASE_MARKERS = {
     **dict.fromkeys(LIFECYCLE_CASES, PROJECTILE_MARKERS),
     **dict.fromkeys(ORIGIN_CASES, ORIGIN_MARKERS),
     **dict.fromkeys(CONTACT_CASES, PAUSE_MARKERS),
+    HELD_HIT_MIDDLE: {**PAUSE_MARKERS, "removal-3": (93, 21, 181)},
 }
 SCREEN_OFFSETS = {"left": 24, "right": -24, "front": 58, "back": -58}
 
@@ -346,9 +355,7 @@ Clsn1[0] = -8,-48,8,0
 0,1,0,-75,-1
 """
         if pause:
-            first_end_time = -1 if case == HELD_GUARD else 1
-            second_end_time = -1 if case == HELD_HIT else 2
-            actions += f"""
+            actions += """
 [Begin Action 220]
 Clsn1Default: 1
 Clsn1[0] = -8,-48,8,0
@@ -356,9 +363,9 @@ Clsn1[0] = -8,-48,8,0
 0,5,0,-75,-1
 
 [Begin Action 221]
-0,6,0,-75,{first_end_time}
-0,7,0,-75,{second_end_time}
 """
+            for index, duration in enumerate(HELD_CONTACT_TIMES.get(case, [1, 2])):
+                actions += f"0,{6 + index},0,-75,{duration}\n"
         if case == SAME_ACTION_CASE:
             for anim, first in ((270, 4), (271, 7)):
                 actions += f"\n[Begin Action {anim}]\n0,{first},0,-82,2\nLoopStart\n0,{first+1},0,-82,2\n0,{first+2},0,-82,2\n"
@@ -536,7 +543,7 @@ def main():
                     prepare(game, case)
                 traces[case] = capture(game, case in GUARD_CASES, root / f"{case}.log", markers=CASE_MARKERS.get(case),
                                        track_fighters=case in ORIGIN_CASES)
-                if args.wasm and case not in (HELD_HIT, HELD_GUARD, HELD_CLASH):
+                if args.wasm and case not in (*HELD_CONTACT_TIMES, HELD_CLASH):
                     verifier = Path(__file__).with_name("verify-mugen11-palette.mjs")
                     subprocess.run(["node", "--experimental-wasm-modules", str(verifier), str(game),
                                     str(args.wasm), case, str(args.expected)], check=True, stdout=sys.stderr)
