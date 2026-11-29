@@ -118,9 +118,12 @@ class CoreProjectile(
     private var timerExpired = ticksLeft == 0
     private var nextRemovalAction: AirAction? = null
     private var finalFrameOnly = false
+    private var mixedHitTicksLeft = -1L
     private data class ProjectileBox(val attack: Boolean, val offsets: ScaledBoxOffsets)
     private var collisionFrame: AirFrame? = null
     private var collisionBoxes: List<ProjectileBox> = emptyList()
+    private var attackBounds: ScaledBoxOffsets? = null
+    private var attackBoxCount = 0
     private var clashFrame: AirFrame? = null
     private var clashOffsets: ScaledBoxOffsets? = null
     private var clashBoxCount = 0
@@ -152,8 +155,15 @@ class CoreProjectile(
         if (frame !== collisionFrame) {
             collisionFrame = frame
             val coordinates = owner.definition.coordinates
-            collisionBoxes = frame?.boxes?.map {
-                ProjectileBox(it.attack, coordinates.scaledBoxOffsets(it.rect, facingRight, scaleX, scaleY))
+            attackBounds = null
+            attackBoxCount = 0
+            collisionBoxes = frame?.boxes?.map { box ->
+                val offsets = coordinates.scaledBoxOffsets(box.rect, facingRight, scaleX, scaleY)
+                if (box.attack && offsets.hasArea) {
+                    attackBounds = attackBounds?.union(offsets) ?: offsets
+                    attackBoxCount++
+                }
+                ProjectileBox(box.attack, offsets)
             }.orEmpty()
         }
         return collisionBoxes
@@ -187,12 +197,25 @@ class CoreProjectile(
             if (left < right && top < bottom) MugenRect(left, top, right, bottom) else null
         }
     }
+    private fun overlapsHurtBox(offsets: ScaledBoxOffsets, hurtBoxes: List<MugenRect>): Boolean =
+        offsets.translate(x, y) { left, top, right, bottom ->
+            if (left < right && top < bottom) {
+                for (i in hurtBoxes.indices) {
+                    if (hurtBoxes[i].intersects(left, top, right, bottom)) return true
+                }
+            }
+            false
+        }
+
     internal fun connects(hurtBoxes: List<MugenRect>): Boolean {
         if (hurtBoxes.isEmpty()) return false
-        forEachBox(true) { left, top, right, bottom ->
-            for (hurt in hurtBoxes) {
-                if (hurt.intersects(left, top, right, bottom)) return true
-            }
+        val boxes = scaledBoxes()
+        val bounds = attackBounds ?: return false
+        if (!overlapsHurtBox(bounds, hurtBoxes)) return false
+        // A single attack box is exact. Multiple boxes can leave gaps inside their bounds.
+        if (attackBoxCount == 1) return true
+        for (box in boxes) {
+            if (box.attack && overlapsHurtBox(box.offsets, hurtBoxes)) return true
         }
         return false
     }
@@ -232,11 +255,14 @@ class CoreProjectile(
             errors.add("Projectile removal animation missing: $animation")
             return false
         }
-        // MUGEN 1.1 skips a timed removal action containing a held element,
-        // including any finite opening frames. Keep the final flight pose for this tick.
-        if (timedExpiry && next.timing.duration == null) {
+        val contactTransition = owner.definition.mugen11Timing && (removedByHit || cancelled) && next !== action.action
+        // A trailing hold suppresses even the finite opening of the distinct contact animation.
+        if ((timedExpiry && next.timing.duration == null) || (contactTransition && next.frames.last().duration < 0)) {
             finalFrameOnly = advancedOnce
             return finalFrameOnly
+        }
+        if (removedByHit && contactTransition && next.timing.duration == null) {
+            mixedHitTicksLeft = next.timing.contactRemovalEnd.coerceAtLeast(0)
         }
         // Retain the last flight pose until the removal transition is due.
         nextRemovalAction = next.takeIf { timedExpiry || it !== action.action }
@@ -250,7 +276,8 @@ class CoreProjectile(
         vy = velocity.vy
     }
     internal fun advanceRemoval(): Boolean {
-        if (finalFrameOnly) return false
+        if (finalFrameOnly || mixedHitTicksLeft == 0L) return false
+        if (mixedHitTicksLeft > 0) mixedHitTicksLeft--
         nextRemovalAction?.let { next ->
             if (next === action.action) {
                 // Reused AIR actions carry their element clock through expiry.
@@ -259,6 +286,7 @@ class CoreProjectile(
                 if (action.finished) return false
             } else {
                 action = AirAnimationPlayer(next)
+                skipInteriorHitHolds()
             }
             // The first 1.1 removal sprite is one flight step past a hit,
             // or two past timed expiry, including acceleration between them.
@@ -275,8 +303,17 @@ class CoreProjectile(
         }
         action.advance()
         if (action.finished) return false
+        skipInteriorHitHolds()
         move()
         return true
+    }
+    private fun skipInteriorHitHolds() {
+        if (mixedHitTicksLeft < 0) return
+        val frames = action.action.frames
+        var index = action.index
+        // This path has a finite last element. A preceding hold has no visible pose.
+        while (frames[index].duration < 0) index++
+        if (index != action.index) action.selectElement(index + 1)
     }
     fun outside(arena: ArenaRules): Boolean =
         x.toLong() < arena.left.toLong()-stageBound && vx < 0 ||

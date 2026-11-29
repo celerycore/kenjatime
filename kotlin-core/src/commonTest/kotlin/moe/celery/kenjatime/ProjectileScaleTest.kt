@@ -171,6 +171,23 @@ class ProjectileScaleTest {
         }
     }
 
+    @Test fun attackBoundsFollowTheAirElementAndPreserveGapsAndTouchingEdges() {
+        val w = fight()
+        fun box(left: Int, right: Int) = AirBox(true, MugenRect(left, -5, right, 0))
+        val split = AirFrame(0, 0, 0, 0, 1, boxes=listOf(box(-10, -5), box(5, 10)))
+        val center = split.copy(boxes=listOf(box(-1, 1)))
+        val player = AirAnimationPlayer(AirAction(300, listOf(split, center)))
+        val shot = CoreProjectile(w.p1, 3, 1, player, HitDefinition(), 0, 0, 0, 0, -1)
+        fun target(left: Int, right: Int) = listOf(MugenRect(left * Fixed.ONE, -Fixed.ONE, right * Fixed.ONE, 0))
+        assertFalse(shot.connects(target(-5, 5)))
+        assertTrue(shot.connects(target(9, 11)))
+        player.advance()
+        assertTrue(shot.connects(target(-5, 5)))
+        assertFalse(shot.connects(target(9, 11)))
+        shot.x = 10 * Fixed.ONE
+        assertTrue(shot.connects(target(9, 11)))
+    }
+
     @Test fun clashGeometryUsesTheSameAuthoredScaleAsAttacksAndSprites() {
         for(scale in listOf(.5,1.0)) {
             val w=fight();val a=spawn(w,scale);val b=spawn(w,owner=w.p2,x=18)

@@ -44,8 +44,17 @@ internal class AirTiming(frames: List<AirFrame>, requestedLoop: Int?) {
     val infiniteIndex = frames.indexOfFirst { it.duration < 0 }
     val loopIndex = requestedLoop?.takeIf { it in frames.indices } ?: 0
     val duration: Long?
+    // MUGEN 1.1 contact removal counts down to this end time even while
+    // displaying the finite opening elements before a hold.
+    val contactRemovalEnd: Long
     init {
-        for (i in frames.indices) starts[i+1] = starts[i] + frames[i].duration.coerceAtLeast(1)
+        var end = 0L
+        for (i in frames.indices) {
+            val ticks = frames[i].duration
+            starts[i+1] = starts[i] + ticks.coerceAtLeast(1)
+            end = if (ticks < 0) -1L else end + ticks
+        }
+        contactRemovalEnd = end
         duration = if (infiniteIndex < 0) starts.last() else null
     }
     fun elementTime(time: Long, element: Int): Long {
