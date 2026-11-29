@@ -70,6 +70,26 @@
       ]
     }
   },
+  "projectileSameActionWorkflowRun": "https://github.com/celerycore/kenjatime/actions/runs/46215566082",
+  "projectileSameAction": [
+    {},
+    {"held":38.5,"in-hold-1":7.5,"timed-1":-101,"to-hold-1":-74,"zero-1":-36},
+    {"held":36.5,"in-hold-2":6.5,"timed-1":-98,"to-hold-1":-72,"zero-1":-38},
+    {"held":34.5,"in-hold-2":5.5,"timed-2":-95,"zero-2":-40},
+    {"timed-2":-92,"zero-2":-42},
+    {"timed-3":-86,"zero-3":-44},
+    {"timed-3":-87,"zero-3":-46},
+    {},
+    {},
+    {},
+    {},
+    {},
+    {},
+    {},
+    {},
+    {},
+    {}
+  ],
   "projectileTimedMotionWorkflowRun": "https://github.com/celerycore/kenjatime/actions/runs/46210915954",
   "projectileTimedMotion": [
     {},

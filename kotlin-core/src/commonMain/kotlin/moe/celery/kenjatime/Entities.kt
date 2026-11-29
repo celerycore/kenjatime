@@ -222,8 +222,9 @@ class CoreProjectile(
             removedByHit -> removal?.hit
             else -> removal?.expired
         } ?: -1
+        val timedExpiry = owner.definition.mugen11Timing && timerExpired && !cancelled && !removedByHit
         if (animation < 0) {
-            finalFrameOnly = owner.definition.mugen11Timing && timerExpired && advancedOnce && !cancelled && !removedByHit
+            finalFrameOnly = timedExpiry && advancedOnce
             return finalFrameOnly
         }
         val next = owner.definition.animations[animation]
@@ -231,8 +232,14 @@ class CoreProjectile(
             errors.add("Projectile removal animation missing: $animation")
             return false
         }
-        // The active pose is still displayed on the tick that removed the shot.
-        nextRemovalAction = next.takeUnless { it === action.action }
+        // A reused action with a held element has no removal cycle in 1.1,
+        // even when the timer expires before the held element is reached.
+        if (timedExpiry && next === action.action && next.timing.duration == null) {
+            finalFrameOnly = advancedOnce
+            return finalFrameOnly
+        }
+        // Retain the last flight pose until the removal transition is due.
+        nextRemovalAction = next.takeIf { timedExpiry || it !== action.action }
         if (timerExpired && !advancedOnce && nextRemovalAction != null) return advanceRemoval()
         if (nextRemovalAction == null) useRemovalVelocity()
         return nextRemovalAction != null || !action.finished
@@ -244,7 +251,15 @@ class CoreProjectile(
     }
     internal fun advanceRemoval(): Boolean {
         if (finalFrameOnly) return false
-        nextRemovalAction?.let {
+        nextRemovalAction?.let { next ->
+            if (next === action.action) {
+                // Reused AIR actions carry their element clock through expiry.
+                // A zero-lifetime shot has not yet shown its first element.
+                if (advancedOnce) action.advance()
+                if (action.finished) return false
+            } else {
+                action = AirAnimationPlayer(next)
+            }
             // The first 1.1 removal sprite is one flight step past a hit,
             // or two past timed expiry, including acceleration between them.
             if (owner.definition.mugen11Timing && !cancelled) {
@@ -255,7 +270,6 @@ class CoreProjectile(
                 }
             }
             useRemovalVelocity()
-            action = AirAnimationPlayer(it)
             nextRemovalAction = null
             return true
         }
@@ -376,7 +390,8 @@ class CoreEntities(private val match: DeterministicFight) {
                 }
                 if (request.lifeTime == 0) {
                     val expiry = request.removal?.expired ?: -1
-                    if (!owner.definition.mugen11Timing || expiry < 0 || expiry == request.animation) continue
+                    if (!owner.definition.mugen11Timing || expiry < 0) continue
+                    if (expiry == request.animation && owner.definition.animations[expiry]?.timing?.duration == null) continue
                 }
                 if (projectiles.size + projectileRemovals.size >= maxProjectiles) {
                     errors.add("Projectile resource limit exceeded")

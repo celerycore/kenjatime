@@ -125,6 +125,20 @@ class ProjectileMotionTest {
         assertFalse(CorePresentationPlanner.snapshot(w,0).contains("\"kind\":\"projectile\""))
     }
 
+    @Test fun zeroLifetimeHeldActionLeavesRoomForTheNextProjectileAtLaunch() {
+        val owner = FighterDefinition.fromScript("owner", air, idle,
+            defText="[Info]\nmugenversion=1.1", useAuthoredStateDefs=true)
+        val w = DeterministicFight(FightingCharacter(owner, 1), FightingCharacter(owner, 2))
+        w.entities.maxProjectiles = 1
+        val held = EntityRequest.Projectile(w.p1, 1, 201, 0, 0, 0, 0, 0, HitDefinition(),
+            removal=ProjectileRemoval(-1, 201, -1, 0, 0))
+        val active = held.copy(projectileId=2, lifeTime=10)
+        w.entities.add(listOf(held, active), w.issues)
+        assertEquals(2, w.entities.projectiles.single().projectileId)
+        assertTrue(w.entities.projectileRemovals.isEmpty())
+        assertTrue(w.issues.isEmpty(), w.issues.toString())
+    }
+
     @Test fun positiveLifetimeCountsUpdatesAfterBirthAndRetiresExactlyOnce() {
         val w=fight(source("projremovetime=3\nvelocity=2,0"))
         w.step();val p=w.entities.projectiles.single()

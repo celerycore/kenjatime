@@ -7,10 +7,11 @@ import { paletteRgba } from '../../src/kotlin/sprite-palette.js';
 
 const [game, modulePath, caseName, expectedPath] = process.argv.slice(2);
 const pause = caseName === 'projectile-hit-pause' || caseName === 'projectile-guard-pause';
+const sameAction = caseName === 'projectile-same-action';
 const timed = caseName === 'projectile-timed-motion';
 const lifecycle = caseName === 'projectile-lifecycle';
 const origins = caseName === 'projectile-origin' || caseName === 'projectile-origin-shifted';
-const trackProjectiles = lifecycle || origins || pause || timed;
+const trackProjectiles = lifecycle || origins || pause || timed || sameAction;
 assert.ok(expectedPath && (trackProjectiles || ['hit', 'guard', 'projectile', 'moving-projectile'].includes(caseName)),
     'Pass the prepared game directory, Wasm module, probe case, and native trace.');
 const reference = JSON.parse(readFileSync(expectedPath, 'utf8'));
@@ -23,7 +24,9 @@ const both = name => [text(1, name), text(2, name)];
 const cns = side => [shared, text(side, 'base.cns').split(/^\[statedef\s/im)[0], text(side, 'probe.st')].join('\n');
 const guarded = caseName === 'guard' || caseName === 'projectile-guard-pause';
 const projectile = caseName.endsWith('projectile');
-const markers = timed ? ['linear', 'linear-end', 'accelerated', 'accelerated-end', 'instant', 'instant-end', 'plain']
+const markers = sameAction ? ['timed-1', 'timed-2', 'timed-3', 'zero-1', 'zero-2', 'zero-3', 'held', 'zero-held',
+    'to-hold-1', 'to-hold-2', 'in-hold-1', 'in-hold-2']
+    : timed ? ['linear', 'linear-end', 'accelerated', 'accelerated-end', 'instant', 'instant-end', 'plain']
     : pause ? ['flight-1', 'flight-2', 'removal-1', 'removal-2']
     : origins ? ['p1-right', 'p2-right', 'left', 'right', 'p1-left', 'p2-left', 'front', 'back']
     : ['timed', 'expired', 'shot', 'hit', 'clash-left', 'cancelled-left', 'clash-right', 'cancelled-right'];
@@ -68,7 +71,8 @@ try {
     const firstWindup = frames.findIndex(windup);
     if (trackProjectiles) {
         assert.ok(firstWindup > 0, 'Projectile windup was not rendered.');
-        const expectedFrames = timed ? reference.projectileTimedMotion
+        const expectedFrames = sameAction ? reference.projectileSameAction
+            : timed ? reference.projectileTimedMotion
             : pause ? reference.projectilePauses[caseName].frames
             : origins ? reference.projectileOrigins[caseName] : reference.projectileLifecycle;
         const actual = projectileFrames.slice(firstWindup - 1, firstWindup - 1 + expectedFrames.length);
@@ -82,7 +86,7 @@ try {
             }
         }
     }
-    if (origins || timed) {
+    if (origins || timed || sameAction) {
         assert.deepEqual(contacts, []);
         assert.deepEqual(clashes, []);
         assert.equal(api.ktCoreProjectiles(handle), '[]');
