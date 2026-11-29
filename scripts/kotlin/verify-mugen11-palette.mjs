@@ -9,13 +9,14 @@ const [game, modulePath, caseName, expectedPath] = process.argv.slice(2);
 assert.ok(expectedPath, 'Pass the prepared game directory, Wasm module, probe case, and native trace.');
 const reference = JSON.parse(readFileSync(expectedPath, 'utf8'));
 const pause = Object.hasOwn(reference.projectilePauses, caseName);
+const multiHit = Object.hasOwn(reference.projectileMultiHit ?? {}, caseName);
 const sameAction = caseName === 'projectile-same-action';
 const heldEnd = caseName === 'projectile-held-removal';
 const timed = heldEnd || caseName === 'projectile-timed-motion';
 const heldClash = caseName === 'projectile-held-clash';
 const lifecycle = heldClash || caseName === 'projectile-lifecycle';
 const origins = caseName === 'projectile-origin' || caseName === 'projectile-origin-shifted';
-const trackProjectiles = lifecycle || origins || pause || timed || sameAction;
+const trackProjectiles = lifecycle || origins || pause || timed || sameAction || multiHit;
 assert.ok(trackProjectiles || Object.hasOwn(reference.probes, caseName), `Unknown probe case: ${caseName}`);
 const expected = reference.probes[caseName];
 const api = await import(pathToFileURL(resolve(modulePath)).href);
@@ -24,11 +25,12 @@ const file = (side, name) => readFileSync(`${game}/chars/ktpal${side}/${name}`);
 const text = (side, name) => file(side, name).toString('latin1');
 const both = name => [text(1, name), text(2, name)];
 const cns = side => [shared, text(side, 'base.cns').split(/^\[statedef\s/im)[0], text(side, 'probe.st')].join('\n');
-const guarded = caseName === 'guard' || (pause && caseName.includes('-guard'));
+const guarded = caseName === 'guard' || ((pause || multiHit) && caseName.includes('-guard'));
 const projectile = caseName.endsWith('projectile');
 const timedMarkers = ['linear', 'linear-end', 'accelerated', 'accelerated-end', 'instant', 'instant-end', 'plain'];
 const markers = sameAction ? ['timed-1', 'timed-2', 'timed-3', 'zero-1', 'zero-2', 'zero-3', 'held', 'zero-held',
     'to-hold-1', 'to-hold-2', 'in-hold-1', 'in-hold-2']
+    : multiHit ? ['flight-1', 'flight-2', 'flight-3', 'removal-1', 'removal-2']
     : heldEnd ? [...timedMarkers, 'accelerated-hold', 'instant-hold']
     : timed ? timedMarkers
     : pause ? ['flight-1', 'flight-2', 'removal-1', 'removal-2', 'removal-3']
@@ -75,7 +77,8 @@ try {
     const firstWindup = frames.findIndex(windup);
     if (trackProjectiles) {
         assert.ok(firstWindup > 0, 'Projectile windup was not rendered.');
-        const expectedFrames = sameAction ? reference.projectileSameAction
+        const expectedFrames = multiHit ? reference.projectileMultiHit[caseName].frames
+            : sameAction ? reference.projectileSameAction
             : heldEnd ? reference.projectileHeldRemoval
             : timed ? reference.projectileTimedMotion
             : pause ? reference.projectilePauses[caseName].frames
@@ -92,7 +95,19 @@ try {
             }
         }
     }
-    if (origins || timed || sameAction) {
+    if (multiHit) {
+        const native = reference.projectileMultiHit[caseName];
+        for (const [frame, rgb] of native.defender.entries()) {
+            assert.deepEqual(frames[firstWindup - 1 + frame][1], rgb, `${caseName} defender RGB on frame ${frame - 1}`);
+        }
+        assert.equal(contacts.length, caseName === 'projectile-multihit-keep' ? 2 : 3, `${caseName} contact count`);
+        for (const {attacker, defender, guarded: wasGuarded, damage} of contacts) {
+            assert.deepEqual([attacker, defender, wasGuarded, damage], [3, 2, guarded, guarded ? 2 : 10]);
+        }
+        assert.deepEqual(clashes, []);
+        assert.equal(api.ktCoreProjectiles(handle), '[]');
+        console.log(`${caseName}: ${contacts.length} hits, defender colors and projectile poses matched the native executable.`);
+    } else if (origins || timed || sameAction) {
         assert.deepEqual(contacts, []);
         assert.deepEqual(clashes, []);
         assert.equal(api.ktCoreProjectiles(handle), '[]');

@@ -76,6 +76,56 @@ CASE_MARKERS = {
     HELD_HIT_MIDDLE: {**PAUSE_MARKERS, "removal-3": (93, 21, 181)},
 }
 SCREEN_OFFSETS = {"left": 24, "right": -24, "front": 58, "back": -58}
+# Slow multi-hit shots stay inside the defender's hurtbox across every hit,
+# exposing hitpause, guard pause, miss delay, flight animation and removal.
+MULTI_HIT_CASES = {
+    "projectile-multihit": {"hits": 3, "misstime": 4, "pausetime": "3,6", "guard": "5,9"},
+    "projectile-multihit-guard": {"hits": 3, "misstime": 4, "pausetime": "3,6", "guard": "5,9"},
+    "projectile-multihit-nomiss": {"hits": 3, "misstime": 0, "pausetime": "2,6", "guard": "5,9"},
+    "projectile-multihit-nopause": {"hits": 3, "misstime": 4, "pausetime": "0,6", "guard": "0,9"},
+    "projectile-multihit-keep": {"hits": 2, "misstime": 2, "pausetime": "3,6", "guard": "5,9",
+                                 "remove": 0, "lifetime": 12, "animated": True},
+}
+MULTI_HIT_MARKERS = dict(zip(("flight-1", "flight-2", "flight-3", "removal-1", "removal-2"), PROJECTILE_MARKERS.values()))
+CASE_MARKERS.update(dict.fromkeys(MULTI_HIT_CASES, MULTI_HIT_MARKERS))
+GUARD_CASES = (*GUARD_CASES, "projectile-multihit-guard")
+MULTI_HIT_WINDOW = 24
+DEFAULT_TICKS = 75
+CASE_TICKS = {}
+
+
+def multi_hit_controller(case):
+    spec = MULTI_HIT_CASES[case]
+    return f"""
+[State 200, multi-hit shot]
+type = Projectile
+trigger1 = Time = 0
+projid = 280
+projanim = 280
+projhitanim = 281
+projremanim = 281
+projremove = {spec.get("remove", 1)}
+projremovetime = {spec.get("lifetime", -1)}
+offset = 41,0
+velocity = 2,0
+remvelocity = 1,0
+projhits = {spec["hits"]}
+projmisstime = {spec["misstime"]}
+attr = S,SP
+damage = 10,2
+guardflag = M
+pausetime = {spec["pausetime"]}
+guard.pausetime = {spec["guard"]}
+ground.velocity = 0,0
+guard.velocity = 0
+ground.hittime = 40
+guard.hittime = 40
+sparkno = -1
+guard.sparkno = -1
+palfx.time = 2
+palfx.add = {','.join(map(str, ADD))}
+palfx.mul = {','.join(map(str, MUL))}
+"""
 
 
 def origin_controllers(side):
@@ -333,6 +383,8 @@ guard.velocity = 0
 sparkno = -1
 guard.sparkno = -1
 """
+        if case in MULTI_HIT_CASES:
+            controller = multi_hit_controller(case)
         if paired_controllers is not None:
             controller = paired_controllers(side)
             if side == 2:
@@ -385,6 +437,11 @@ Clsn1[0] = -8,-48,8,0
                     actions += f"0,{held_sprite},0,-82,-1\n"
         if lifecycle:
             actions += lifecycle_air(case == HELD_CLASH)
+        if case in MULTI_HIT_CASES:
+            flight = ("0,4,0,-75,2\n0,5,0,-75,2\n0,6,0,-75,-1\n"
+                      if MULTI_HIT_CASES[case].get("animated") else "0,4,0,-75,-1\n")
+            actions += ("\n[Begin Action 280]\nClsn1Default: 1\nClsn1[0] = -8,-48,8,0\n"
+                        + flight + "\n[Begin Action 281]\n0,7,0,-75,1\n0,8,0,-75,2\n")
         if origin:
             actions += "".join(f"\n[Begin Action {250 + index}]\n0,{4 + index},0,0,-1\n"
                                for index in range(len(ORIGIN_MARKERS)))
@@ -445,7 +502,7 @@ def sample(window, markers=None, track_fighters=False):
     return colors, positions
 
 
-def capture(game, guard, log_path, markers=None, track_fighters=False):
+def capture(game, guard, log_path, markers=None, track_fighters=False, ticks=DEFAULT_TICKS):
     with log_path.open("wb") as log:
         process = subprocess.Popen([os.getenv("WINE", "wine"), "./mugen.exe", "ktpal1",
                                     "ktpal2", "-s", "ktpal"], cwd=game,
@@ -469,10 +526,11 @@ def capture(game, guard, log_path, markers=None, track_fighters=False):
                 xdotool("keydown", "d")
             xdotool("key", "Pause")
             frames = []
+            step_sleep = float(os.getenv("MUGEN_STEP_SLEEP", "0.045"))
             try:
-                for tick in range(75):
+                for tick in range(ticks):
                     xdotool("key", "Scroll_Lock")
-                    time.sleep(0.045)
+                    time.sleep(step_sleep)
                     (left, right), positions = sample(window, markers, track_fighters)
                     frame = {"tick": tick, "attackerRgb": left, "defenderRgb": right}
                     if markers:
@@ -518,14 +576,31 @@ def projectile_window(frames, ticks):
     return frames[launch - 1:launch + ticks]
 
 
+def multi_hit_trace(frames):
+    window = projectile_window(frames, MULTI_HIT_WINDOW)
+    return {"frames": [frame["projectiles"] for frame in window],
+            "defender": [list(frame["defenderRgb"]) for frame in window]}
+
+
+ALL_CASES = ("hit", "guard", "projectile", "moving-projectile", "projectile-lifecycle", *ORIGIN_CASES, *CONTACT_CASES,
+             TIMED_CASE, SAME_ACTION_CASE, HELD_END_CASE, HELD_CLASH, *MULTI_HIT_CASES)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path, help="Original MUGEN 1.1b1 ZIP")
     parser.add_argument("--expected", type=Path, help="Check the contact window against a recorded trace")
     parser.add_argument("--wasm", type=Path, help="Verify the same fixtures with the compiled Kotlin/Wasm module")
+    parser.add_argument("--only", help="Comma-separated probe cases; prints their raw traces (local iteration)")
     args = parser.parse_args()
     if args.wasm and not args.expected:
         parser.error("--wasm requires --expected")
+    cases = ALL_CASES
+    if args.only:
+        cases = tuple(args.only.split(","))
+        unknown = set(cases) - set(ALL_CASES)
+        if unknown or "guard" in cases:
+            parser.error(f"Unknown or dependent probe cases: {sorted(unknown) or ['guard']}")
     with args.archive.open("rb") as archive:
         if hashlib.file_digest(archive, "sha256").hexdigest() != ARCHIVE_SHA:
             parser.error("The archive does not match the original MUGEN 1.1b1 checksum")
@@ -538,17 +613,25 @@ def main():
         expected = json.loads(args.expected.read_text()) if args.expected else {}
         traces = {}
         try:
-            for case in ("hit", "guard", "projectile", "moving-projectile", "projectile-lifecycle", *ORIGIN_CASES, *CONTACT_CASES, TIMED_CASE, SAME_ACTION_CASE, HELD_END_CASE, HELD_CLASH):
+            for case in cases:
                 if case != "guard":
                     prepare(game, case)
                 traces[case] = capture(game, case in GUARD_CASES, root / f"{case}.log", markers=CASE_MARKERS.get(case),
-                                       track_fighters=case in ORIGIN_CASES)
+                                       track_fighters=case in ORIGIN_CASES, ticks=CASE_TICKS.get(case, DEFAULT_TICKS))
                 if args.wasm:
                     verifier = Path(__file__).with_name("verify-mugen11-palette.mjs")
                     subprocess.run(["node", "--experimental-wasm-modules", str(verifier), str(game),
                                     str(args.wasm), case, str(args.expected)], check=True, stdout=sys.stderr)
         finally:
             subprocess.run(["wineserver", "-k"], check=False, timeout=10)
+        multi_hit = {case: multi_hit_trace(traces.pop(case)) for case in MULTI_HIT_CASES if case in traces}
+        for case, trace in multi_hit.items():
+            print(f"Native {case}: " + json.dumps(trace), file=sys.stderr, flush=True)
+            if args.expected and expected["projectileMultiHit"][case] != trace:
+                raise RuntimeError(f"Native {case} differs from the saved trace: {trace}")
+        if args.only:
+            print(json.dumps({"referenceSha256": ARCHIVE_SHA, "projectileMultiHit": multi_hit, "traces": traces}, indent=2))
+            return
         lifecycle = [frame["projectiles"] for frame in projectile_window(traces.pop("projectile-lifecycle"), 12)]
         timed_window = projectile_window(traces.pop(TIMED_CASE), 10)
         if any(frame["defenderRgb"] != DEFENDER[0] for frame in timed_window):
@@ -610,7 +693,7 @@ def main():
         print(json.dumps({"referenceSha256": ARCHIVE_SHA, "duration": 4, "hitPause": 8,
                           "add": ADD, "mul": MUL, "traces": traces, "projectileLifecycle": lifecycle,
                           "projectileOrigins": origins, "projectilePauses": pauses, "projectileTimedMotion": timed, "projectileSameAction": reused,
-                          "projectileHeldRemoval": held, "projectileHeldClash": clash}, indent=2))
+                          "projectileHeldRemoval": held, "projectileHeldClash": clash, "projectileMultiHit": multi_hit}, indent=2))
 
 
 if __name__ == "__main__":

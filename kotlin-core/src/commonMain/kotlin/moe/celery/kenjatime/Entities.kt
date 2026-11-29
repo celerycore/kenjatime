@@ -133,7 +133,17 @@ class CoreProjectile(
      * lifetime update may still contact before the collection retires it. */
     fun step(): Boolean {
         if(!alive)return false
-        if(hitPauseLeft > 0) { hitPauseLeft--;return false }
+        if(hitPauseLeft > 0) {
+            hitPauseLeft--
+            if (owner.definition.mugen11Timing) {
+                // MUGEN 1.1b1 keeps advancing the flight AIR during projectile hitpause
+                // and lets a zero-missTime shot re-contact on pause expiry without moving.
+                if (!owner.definition.authoredCns || advancedOnce) action.advance()
+                advancedOnce = true
+                return hitPauseLeft == 0
+            }
+            return false
+        }
         if(missTimeLeft > 0)missTimeLeft--
         advanceFlight()
         if (!owner.definition.authoredCns || advancedOnce) action.advance()
@@ -232,7 +242,8 @@ class CoreProjectile(
         // permit the next active tick; projectile hitpause freezes this clock.
         hitsLeft--
         missTimeLeft=missTime
-        hitPauseLeft=(if(guarded)hit.guardPause else hit.hitPause).coerceAtLeast(0)
+        // MUGEN 1.1b1 projectiles always pause for pausetime.p1, even on guard.
+        hitPauseLeft=(if(guarded && !owner.definition.mugen11Timing)hit.guardPause else hit.hitPause).coerceAtLeast(0)
         if(removeOnHit && hitsLeft == 0) {
             removedByHit = true
             ticksLeft = 0

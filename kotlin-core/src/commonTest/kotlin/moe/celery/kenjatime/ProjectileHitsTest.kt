@@ -292,4 +292,165 @@ class ProjectileHitsTest {
         }
         assertEquals(replay(false),replay(true))
     }
+
+    private fun mugen11MultiHit(params: String, extraAir: String = ""): DeterministicFight {
+        val fullAir = """
+            [Begin Action 0]
+            Clsn2Default: 1
+            Clsn2[0] = -12,-48,12,0
+            0,0,0,0,-1
+            [Begin Action 150]
+            Clsn2Default: 1
+            Clsn2[0] = -12,-48,12,0
+            150,0,0,0,-1
+            [Begin Action 5000]
+            Clsn2Default: 1
+            Clsn2[0] = -12,-48,12,0
+            5000,0,0,0,-1
+            [Begin Action 280]
+            Clsn1Default: 1
+            Clsn1[0] = -8,-48,8,0
+            ${extraAir.ifBlank { "280,0,0,0,-1" }}
+            [Begin Action 281]
+            281,0,0,0,1
+            281,1,0,0,2
+        """.trimIndent()
+        val states = """
+            [Statedef 0]
+            type = S
+            movetype = I
+            physics = N
+            anim = 0
+            ctrl = 1
+            [Statedef 150]
+            type = S
+            movetype = H
+            physics = N
+            anim = 150
+            ctrl = 0
+            [Statedef 5000]
+            type = S
+            movetype = H
+            physics = N
+            anim = 5000
+            ctrl = 0
+        """.trimIndent()
+        val cns = """
+            [Statedef 0]
+            type = S
+            movetype = I
+            physics = N
+            anim = 0
+            ctrl = 1
+            [State 0, shot]
+            type = Projectile
+            trigger1 = Time = 0
+            projid = 280
+            projanim = 280
+            projhitanim = 281
+            projremanim = 281
+            offset = 41,0
+            velocity = 2,0
+            remvelocity = 1,0
+            attr = S,SP
+            damage = 10,2
+            guardflag = M
+            ground.velocity = 0,0
+            guard.velocity = 0
+            ground.hittime = 40
+            guard.hittime = 40
+            $params
+            [Statedef 150]
+            type = S
+            movetype = H
+            physics = N
+            anim = 150
+            ctrl = 0
+            [Statedef 5000]
+            type = S
+            movetype = H
+            physics = N
+            anim = 5000
+            ctrl = 0
+        """.trimIndent()
+        val def = "[Info]\nmugenversion = 1.1\nlocalcoord = 320,240"
+        val owner = FighterDefinition.fromScript("owner", fullAir, cns, defText = def, useAuthoredStateDefs = true)
+        val target = FighterDefinition.fromScript("target", fullAir, states, defText = def, useAuthoredStateDefs = true)
+        return DeterministicFight(FightingCharacter(owner, 1), FightingCharacter(target, 2)).also {
+            it.p1.posX = -32 * Fixed.ONE
+            it.p2.posX = 32 * Fixed.ONE
+            it.p2.facingRight = false
+        }
+    }
+
+    @Test fun mugen11GuardedMultiHitUsesHitPauseRatherThanGuardPause() {
+        val w = mugen11MultiHit("projhits = 3\nprojmisstime = 4\npausetime = 3,6\nguard.pausetime = 5,9")
+        val contacts = mutableListOf<Pair<Int, Int>>()
+        for (tick in 0..20) {
+            w.step(b = InputFrame(Directions.R))
+            val active = w.entities.projectiles.firstOrNull() ?: w.entities.projectileRemovals.firstOrNull()
+            if (w.contacts.isNotEmpty()) contacts.add(tick to (active!!.x / Fixed.ONE))
+        }
+        // Impact ticks match unguarded 3-tick pauses: 1 (x=13), 8 (x=21), 15 (x=29).
+        assertEquals(listOf(1 to 13, 8 to 21, 15 to 29), contacts)
+        assertEquals(994, w.p2.life)
+        assertTrue(w.entities.projectiles.isEmpty() && w.entities.projectileRemovals.isEmpty())
+    }
+
+    @Test fun mugen11ZeroMissTimeRehitsOnPauseExpiryWithoutMoving() {
+        val w = mugen11MultiHit("projhits = 3\nprojmisstime = 0\npausetime = 2,6")
+        val contacts = mutableListOf<Pair<Int, Int>>()
+        val removalX = mutableListOf<Int>()
+        for (tick in 0..10) {
+            w.step()
+            val shot = w.entities.projectiles.firstOrNull() ?: w.entities.projectileRemovals.firstOrNull()
+            if (w.contacts.isNotEmpty()) contacts.add(tick to (shot!!.x / Fixed.ONE))
+            if (shot != null && shot.action.frame?.group == 281) removalX.add(shot.x / Fixed.ONE)
+        }
+        assertEquals(listOf(1 to 13, 3 to 13, 5 to 13), contacts)
+        assertEquals(listOf(15, 16, 17), removalX)
+        assertEquals(970, w.p2.life)
+    }
+
+    @Test fun mugen11UnitMissTimeWaitsForNextActiveMovingTickAfterPause() {
+        val w = mugen11MultiHit("projhits = 3\nprojmisstime = 1\npausetime = 2,6")
+        val contacts = mutableListOf<Pair<Int, Int>>()
+        for (tick in 0..10) {
+            w.step()
+            val shot = w.entities.projectiles.firstOrNull() ?: w.entities.projectileRemovals.firstOrNull()
+            if (w.contacts.isNotEmpty()) contacts.add(tick to (shot!!.x / Fixed.ONE))
+        }
+        assertEquals(listOf(1 to 13, 4 to 15, 7 to 17), contacts)
+    }
+
+    @Test fun mugen11ProjRemoveZeroAdvancesFlightAnimationDuringPauseAndFreezesLifetime() {
+        val w = mugen11MultiHit(
+            "projhits = 2\nprojmisstime = 2\npausetime = 3,6\nprojremove = 0\nprojremovetime = 12",
+            extraAir = "280,0,0,0,2\n280,1,0,0,2\n280,2,0,0,-1"
+        )
+        val poses = mutableListOf<Triple<Int, Int, Int>>()
+        val hitTicks = mutableListOf<Int>()
+        for (tick in 0..22) {
+            w.step()
+            if (w.contacts.isNotEmpty()) hitTicks.add(tick)
+            val shot = w.entities.projectiles.firstOrNull() ?: w.entities.projectileRemovals.firstOrNull()
+            if (shot != null) {
+                val frame = shot.action.frame!!
+                poses.add(Triple(tick, frame.group * 10 + frame.sprite, shot.x / Fixed.ONE))
+            }
+        }
+        assertEquals(listOf(1, 6), hitTicks)
+        assertEquals(980, w.p2.life)
+        // Flight AIR advances through 280,1 and 280,2 during the t=2..4 hitpause while x stays 13.
+        assertEquals(Triple(2, 2801, 13), poses[2])
+        assertEquals(Triple(3, 2801, 13), poses[3])
+        assertEquals(Triple(4, 2802, 13), poses[4])
+        // Lifetime 12 expires after 12 active + 6 paused ticks (t=17 at x=33); removal starts +4 ahead.
+        assertEquals(Triple(17, 2802, 33), poses[17])
+        assertEquals(Triple(18, 2810, 37), poses[18])
+        assertEquals(Triple(19, 2811, 38), poses[19])
+        assertEquals(Triple(20, 2811, 39), poses[20])
+        assertEquals(21, poses.size)
+    }
 }
+
