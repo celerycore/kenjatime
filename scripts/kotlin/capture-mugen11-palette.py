@@ -40,7 +40,11 @@ ORIGIN_MARKERS = dict(zip(
     PROJECTILE_MARKERS.values(),
 ))
 ORIGIN_CASES = ("projectile-origin", "projectile-origin-shifted")
+TIMED_CASE = "projectile-timed-motion"
+TIMED_MARKERS = dict(zip(("linear", "linear-end", "accelerated", "accelerated-end", "instant", "instant-end", "plain"),
+                         PROJECTILE_MARKERS.values()))
 CASE_MARKERS = {
+    TIMED_CASE: TIMED_MARKERS,
     "projectile-lifecycle": PROJECTILE_MARKERS,
     **dict.fromkeys(ORIGIN_CASES, ORIGIN_MARKERS),
     **dict.fromkeys(PAUSE_CASES, PAUSE_MARKERS),
@@ -72,6 +76,26 @@ projremovetime = 4
 projedgebound = 120
 """
     return source
+
+
+def timed_controllers(side):
+    # Independent horizontal launch lanes. P2 faces left, so both authored
+    # acceleration and removal velocity are measured with mirrored coordinates.
+    specs = ([(-68, 3, 0, 4, 260, 261, 1), (60, -4, 0, 0, 264, 265, -3)] if side == 1 else
+             [(-50, 2, 1, 3, 262, 263, -2), (62, 3, 0, 4, 266, -1, 2)])
+    return "".join(f"""
+[State 200, timed shot {anim}]
+type = Projectile
+trigger1 = Time = 0
+projid = {anim}
+projanim = {anim}
+projremanim = {end}
+offset = {offset},0
+velocity = {velocity},0
+accel = {accel},0
+remvelocity = {remvelocity},0
+projremovetime = {lifetime}
+""" for offset, velocity, accel, lifetime, anim, end, remvelocity in specs)
 
 
 def lifecycle_controllers(side):
@@ -147,6 +171,7 @@ def prepare(game, case):
     lifecycle = case == "projectile-lifecycle"
     pause = case in PAUSE_CASES
     origin = case in ORIGIN_CASES
+    timed = case == TIMED_CASE
     defense = "Clsn2Default: 1\nClsn2[0] = -12,-48,12,0\n"
     for side, colors in enumerate((ATTACKER, DEFENDER), start=1):
         name = f"ktpal{side}"
@@ -154,7 +179,7 @@ def prepare(game, case):
         fighter.mkdir(exist_ok=True)
         (fighter / "base.cns").write_bytes(constants)
         sprites = [*colors, READY]
-        if lifecycle or origin or pause:
+        if case in CASE_MARKERS:
             sprites.extend(PROJECTILE_MARKERS.values())
         write_sff(fighter / "probe.sff", sprites)
         (fighter / f"{name}.def").write_text(f"""[Info]
@@ -181,7 +206,7 @@ anim = probe.air
             f"\n[Statedef {state}]\ntype = S\nmovetype = {move}\nphysics = N\nanim = {anim}\nctrl = {ctrl}\nvelset = 0,0\n"
             f"[State {state}, hold]\ntype = Null\ntrigger1 = 1\n"
             + ("[State 0, arm]\ntype = ChangeState\ntrigger1 = RoundState = 2\nvalue = 190\n"
-               if (side == 1 or lifecycle or origin) and state == 0 else "")
+               if (side == 1 or lifecycle or origin or timed) and state == 0 else "")
             for state, move, anim, ctrl in [(0, "I", 0, 1), (20, "I", 0, 1), (150, "H", 150, 0), (5000, "H", 5000, 0)]
         )
         contact = "HitDef\ntrigger1 = Time = 0\nattr = S,NA"
@@ -251,8 +276,9 @@ guard.velocity = 0
 sparkno = -1
 guard.sparkno = -1
 """
-        if lifecycle or origin:
-            controller = origin_controllers(side) if origin else lifecycle_controllers(side)
+        if lifecycle or origin or timed:
+            controllers = timed_controllers if timed else origin_controllers if origin else lifecycle_controllers
+            controller = controllers(side)
             if side == 2:
                 attack_state = attack_state.replace("anim = 190", "anim = 0").replace("anim = 200", "anim = 0")
         (fighter / "probe.st").write_text(states + attack_state + controller, encoding="latin-1", newline="\r\n")
@@ -284,6 +310,10 @@ Clsn1[0] = -8,-48,8,0
 0,6,0,-75,1
 0,7,0,-75,2
 """
+        if timed:
+            for i in range(len(TIMED_MARKERS)):
+                duration = 3 if i % 2 else -1
+                actions += f"\n[Begin Action {260 + i}]\n0,{4 + i},0,-82,{duration}\n"
         if lifecycle:
             actions += lifecycle_air()
         if origin:
@@ -432,12 +462,12 @@ def main():
         expected = json.loads(args.expected.read_text()) if args.expected else {}
         traces = {}
         try:
-            for case in ("hit", "guard", "projectile", "moving-projectile", "projectile-lifecycle", *ORIGIN_CASES, *PAUSE_CASES):
+            for case in ("hit", "guard", "projectile", "moving-projectile", "projectile-lifecycle", *ORIGIN_CASES, *PAUSE_CASES, TIMED_CASE):
                 if case != "guard":
                     prepare(game, case)
                 traces[case] = capture(game, case in ("guard", "projectile-guard-pause"), root / f"{case}.log", markers=CASE_MARKERS.get(case),
                                        track_fighters=case in ORIGIN_CASES)
-                if args.wasm:
+                if args.wasm and case != TIMED_CASE:
                     verifier = Path(__file__).with_name("verify-mugen11-palette.mjs")
                     subprocess.run(["node", "--experimental-wasm-modules", str(verifier), str(game),
                                     str(args.wasm), case, str(args.expected)], check=True, stdout=sys.stderr)
@@ -446,6 +476,10 @@ def main():
         lifecycle = traces.pop("projectile-lifecycle")
         launch = next(i for i, frame in enumerate(lifecycle) if frame["attackerRgb"] == ATTACKER[1])
         lifecycle = [frame["projectiles"] for frame in lifecycle[launch - 1:launch + 12]]
+        timed = traces.pop(TIMED_CASE)
+        launch = next(i for i, frame in enumerate(timed) if frame["attackerRgb"] == ATTACKER[1])
+        timed = [frame["projectiles"] for frame in timed[launch - 1:launch + 10]]
+        print("Native timed motion: " + json.dumps(timed), file=sys.stderr, flush=True)
         origins = {}
         for case in ORIGIN_CASES:
             trace = traces.pop(case)
@@ -487,7 +521,7 @@ def main():
         print("Native projectile origins: " + json.dumps(origins), file=sys.stderr)
         print(json.dumps({"referenceSha256": ARCHIVE_SHA, "duration": 4, "hitPause": 8,
                           "add": ADD, "mul": MUL, "traces": traces, "projectileLifecycle": lifecycle,
-                          "projectileOrigins": origins, "projectilePauses": pauses}, indent=2))
+                          "projectileOrigins": origins, "projectilePauses": pauses, "projectileTimedMotion": timed}, indent=2))
 
 
 if __name__ == "__main__":
