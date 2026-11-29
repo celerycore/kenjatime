@@ -33,6 +33,8 @@ PROJECTILE_MARKERS = {
     "clash-right": (155, 92, 21),
     "cancelled-right": (222, 76, 142),
 }
+PAUSE_CASES = ("projectile-hit-pause", "projectile-guard-pause")
+PAUSE_MARKERS = dict(zip(("flight-1", "flight-2", "removal-1", "removal-2"), PROJECTILE_MARKERS.values()))
 ORIGIN_MARKERS = dict(zip(
     ("p1-right", "p2-right", "left", "right", "p1-left", "p2-left", "front", "back"),
     PROJECTILE_MARKERS.values(),
@@ -138,6 +140,7 @@ def prepare(game, case):
 
     constants = (game / "chars/kfm/kfm.cns").read_bytes()
     lifecycle = case == "projectile-lifecycle"
+    pause = case in PAUSE_CASES
     origin = case in ORIGIN_CASES
     defense = "Clsn2Default: 1\nClsn2[0] = -12,-48,12,0\n"
     for side, colors in enumerate((ATTACKER, DEFENDER), start=1):
@@ -146,7 +149,7 @@ def prepare(game, case):
         fighter.mkdir(exist_ok=True)
         (fighter / "base.cns").write_bytes(constants)
         sprites = [*colors, READY]
-        if lifecycle or origin:
+        if lifecycle or origin or pause:
             sprites.extend(PROJECTILE_MARKERS.values())
         write_sff(fighter / "probe.sff", sprites)
         (fighter / f"{name}.def").write_text(f"""[Info]
@@ -222,6 +225,27 @@ palfx.time = 4
 palfx.add = {','.join(map(str, ADD))}
 palfx.mul = {','.join(map(str, MUL))}
 """
+        if pause:
+            controller = """
+[State 200, moving shot]
+type = Projectile
+trigger1 = Time = 0
+projid = 220
+projanim = 220
+projhitanim = 221
+offset = 12,0
+velocity = 5,0
+remvelocity = 2,0
+attr = S,SP
+damage = 10,2
+guardflag = M
+pausetime = 4,8
+guard.pausetime = 7,10
+ground.velocity = 0,0
+guard.velocity = 0
+sparkno = -1
+guard.sparkno = -1
+"""
         if lifecycle or origin:
             controller = origin_controllers(side) if origin else lifecycle_controllers(side)
             if side == 2:
@@ -242,6 +266,18 @@ Clsn1[0] = 0,-48,95,0
 Clsn1Default: 1
 Clsn1[0] = -8,-48,8,0
 0,1,0,-75,-1
+"""
+        if pause:
+            actions += """
+[Begin Action 220]
+Clsn1Default: 1
+Clsn1[0] = -8,-48,8,0
+0,4,0,-75,2
+0,5,0,-75,-1
+
+[Begin Action 221]
+0,6,0,-75,1
+0,7,0,-75,2
 """
         if lifecycle:
             actions += lifecycle_air()
@@ -391,14 +427,14 @@ def main():
         expected = json.loads(args.expected.read_text()) if args.expected else {}
         traces = {}
         try:
-            for case in ("hit", "guard", "projectile", "moving-projectile", "projectile-lifecycle", *ORIGIN_CASES):
+            for case in ("hit", "guard", "projectile", "moving-projectile", "projectile-lifecycle", *ORIGIN_CASES, *PAUSE_CASES):
                 if case != "guard":
                     prepare(game, case)
                 markers = ORIGIN_MARKERS if case in ORIGIN_CASES else (
-                    PROJECTILE_MARKERS if case == "projectile-lifecycle" else None)
-                traces[case] = capture(game, case == "guard", root / f"{case}.log", markers=markers,
+                    PROJECTILE_MARKERS if case == "projectile-lifecycle" else PAUSE_MARKERS if case in PAUSE_CASES else None)
+                traces[case] = capture(game, case in ("guard", "projectile-guard-pause"), root / f"{case}.log", markers=markers,
                                        track_fighters=case in ORIGIN_CASES)
-                if args.wasm:
+                if args.wasm and case not in PAUSE_CASES:
                     verifier = Path(__file__).with_name("verify-mugen11-palette.mjs")
                     subprocess.run(["node", "--experimental-wasm-modules", str(verifier), str(game),
                                     str(args.wasm), case, str(args.expected)], check=True, stdout=sys.stderr)
@@ -412,6 +448,16 @@ def main():
             trace = traces.pop(case)
             launch = next(i for i, frame in enumerate(trace) if frame["attackerRgb"] == ATTACKER[1])
             origins[case] = [frame["projectiles"] for frame in trace[launch - 1:launch + 6]]
+        pauses = {}
+        for case in PAUSE_CASES:
+            trace = traces.pop(case)
+            launch = next(i for i, frame in enumerate(trace) if frame["attackerRgb"] == ATTACKER[1])
+            reaction = DEFENDER[2] if case == "projectile-guard-pause" else DEFENDER[1]
+            window = trace[launch - 1:launch + 24]
+            pauses[case] = [frame["projectiles"] for frame in window]
+            print(f"Native {case}: " + json.dumps(pauses[case]), file=sys.stderr, flush=True)
+            if not any(frame["defenderRgb"] == reaction for frame in window):
+                raise RuntimeError(f"Missing native {case} reaction: {window}")
         windows = {case: contact_window(case, frames) for case, frames in traces.items()}
         timing = {
             case: impact_index(case, frames) - next(
@@ -435,7 +481,7 @@ def main():
         print("Native projectile origins: " + json.dumps(origins), file=sys.stderr)
         print(json.dumps({"referenceSha256": ARCHIVE_SHA, "duration": 4, "hitPause": 8,
                           "add": ADD, "mul": MUL, "traces": traces, "projectileLifecycle": lifecycle,
-                          "projectileOrigins": origins}, indent=2))
+                          "projectileOrigins": origins, "projectilePauses": pauses}, indent=2))
 
 
 if __name__ == "__main__":
