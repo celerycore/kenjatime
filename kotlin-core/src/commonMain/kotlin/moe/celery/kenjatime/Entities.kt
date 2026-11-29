@@ -119,13 +119,12 @@ class CoreProjectile(
     private var nextRemovalAction: AirAction? = null
     private var finalFrameOnly = false
     private var mixedHitTicksLeft = -1L
-    private data class ProjectileBox(val attack: Boolean, val offsets: ScaledBoxOffsets)
     private var collisionFrame: AirFrame? = null
-    private var collisionBoxes: List<ProjectileBox> = emptyList()
+    private var attackBoxes: List<ScaledBoxOffsets> = emptyList()
+    private var clashBoxOffsets: List<ScaledBoxOffsets> = emptyList()
     private var attackBounds: ScaledBoxOffsets? = null
     private var attackBoxCount = 0
-    private var clashFrame: AirFrame? = null
-    private var clashOffsets: ScaledBoxOffsets? = null
+    private var clashBoundsOffset: ScaledBoxOffsets? = null
     private var clashBoxCount = 0
     internal val singleClashBox: Boolean get() = clashBoxCount == 1
     val alive: Boolean get() = ticksLeft != 0
@@ -153,58 +152,68 @@ class CoreProjectile(
     }
     private fun advanceFlight() {
         move()
-        vx=((vx.toLong()+accelerationX).toDouble()*multiplierX).toInt()
-        vy=((vy.toLong()+accelerationY).toDouble()*multiplierY).toInt()
+        if (accelerationX != 0 || multiplierX != 1.0)
+            vx = ((vx.toLong() + accelerationX).toDouble() * multiplierX).toInt()
+        if (accelerationY != 0 || multiplierY != 1.0)
+            vy = ((vy.toLong() + accelerationY).toDouble() * multiplierY).toInt()
     }
     private fun move() {
-        x = (x.toLong() + vx).coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
-        y = (y.toLong() + vy).coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
+        if (vx != 0) x = (x.toLong() + vx).coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
+        if (vy != 0) y = (y.toLong() + vy).coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
     }
-    private fun scaledBoxes(): List<ProjectileBox> {
+    private fun syncCollisionBoxes() {
         val frame = action.frame
-        if (frame !== collisionFrame) {
-            collisionFrame = frame
-            val coordinates = owner.definition.coordinates
-            attackBounds = null
-            attackBoxCount = 0
-            collisionBoxes = frame?.boxes?.map { box ->
-                val offsets = coordinates.scaledBoxOffsets(box.rect, facingRight, scaleX, scaleY)
-                if (box.attack && offsets.hasArea) {
-                    attackBounds = attackBounds?.union(offsets) ?: offsets
-                    attackBoxCount++
-                }
-                ProjectileBox(box.attack, offsets)
-            }.orEmpty()
+        if (frame === collisionFrame) return
+        collisionFrame = frame
+        attackBounds = null
+        attackBoxCount = 0
+        clashBoundsOffset = null
+        clashBoxCount = 0
+        val source = frame?.boxes
+        if (source.isNullOrEmpty()) {
+            attackBoxes = emptyList()
+            clashBoxOffsets = emptyList()
+            return
         }
-        return collisionBoxes
-    }
-    private inline fun forEachBox(attack: Boolean, visit: (Int, Int, Int, Int) -> Unit) {
-        for (box in scaledBoxes()) {
-            if (box.attack != attack) continue
-            box.offsets.translate(x, y) { left, top, right, bottom ->
-                if (left < right && top < bottom) visit(left, top, right, bottom)
-            }
-        }
-    }
-    private fun boxes(attack: Boolean): List<MugenRect> = buildList {
-        forEachBox(attack) { left, top, right, bottom -> add(MugenRect(left, top, right, bottom)) }
-    }
-    fun hitBoxes(): List<MugenRect> = boxes(true)
-    fun clashBoxes(): List<MugenRect> = boxes(false)
-    internal fun clashBounds(): MugenRect? {
-        val frame = action.frame
-        if (frame !== clashFrame) {
-            clashFrame = frame
-            clashOffsets = null
-            clashBoxCount = 0
-            for (box in scaledBoxes()) {
-                if (box.attack || !box.offsets.hasArea) continue
-                clashOffsets = clashOffsets?.union(box.offsets) ?: box.offsets
+        val coordinates = owner.definition.coordinates
+        var attacks: MutableList<ScaledBoxOffsets>? = null
+        var clashes: MutableList<ScaledBoxOffsets>? = null
+        for (i in source.indices) {
+            val box = source[i]
+            val offsets = coordinates.scaledBoxOffsets(box.rect, facingRight, scaleX, scaleY)
+            if (!offsets.hasArea) continue
+            if (box.attack) {
+                attackBounds = attackBounds?.union(offsets) ?: offsets
+                attackBoxCount++
+                if (attacks == null) attacks = ArrayList()
+                attacks.add(offsets)
+            } else {
+                clashBoundsOffset = clashBoundsOffset?.union(offsets) ?: offsets
                 clashBoxCount++
+                if (clashes == null) clashes = ArrayList()
+                clashes.add(offsets)
             }
         }
-        return clashOffsets?.translate(x, y) { left, top, right, bottom ->
-            if (left < right && top < bottom) MugenRect(left, top, right, bottom) else null
+        attackBoxes = attacks ?: emptyList()
+        clashBoxOffsets = clashes ?: emptyList()
+    }
+    private fun boxes(source: List<ScaledBoxOffsets>): List<MugenRect> = buildList(source.size) {
+        for (i in source.indices) {
+            source[i].translate(x, y) { left, top, right, bottom ->
+                if (left < right && top < bottom) add(MugenRect(left, top, right, bottom))
+            }
+        }
+    }
+    fun hitBoxes(): List<MugenRect> { syncCollisionBoxes(); return boxes(attackBoxes) }
+    fun clashBoxes(): List<MugenRect> { syncCollisionBoxes(); return boxes(clashBoxOffsets) }
+    internal fun writeClashBounds(out: ClashBody): Boolean {
+        syncCollisionBoxes()
+        val offsets = clashBoundsOffset ?: return false
+        return offsets.translate(x, y) { left, top, right, bottom ->
+            if (left < right && top < bottom) {
+                out.x1 = left; out.y1 = top; out.x2 = right; out.y2 = bottom
+                true
+            } else false
         }
     }
     private fun overlapsHurtBox(offsets: ScaledBoxOffsets, hurtBoxes: List<MugenRect>): Boolean =
@@ -219,13 +228,34 @@ class CoreProjectile(
 
     internal fun connects(hurtBoxes: List<MugenRect>): Boolean {
         if (hurtBoxes.isEmpty()) return false
-        val boxes = scaledBoxes()
+        val first = hurtBoxes[0]
+        var left = first.x1; var top = first.y1; var right = first.x2; var bottom = first.y2
+        for (i in 1 until hurtBoxes.size) {
+            val b = hurtBoxes[i]
+            if (b.x1 < left) left = b.x1
+            if (b.y1 < top) top = b.y1
+            if (b.x2 > right) right = b.x2
+            if (b.y2 > bottom) bottom = b.y2
+        }
+        return connects(hurtBoxes, left, top, right, bottom, hurtBoxes.size == 1)
+    }
+
+    internal fun connects(
+        hurtBoxes: List<MugenRect>, hurtLeft: Int, hurtTop: Int, hurtRight: Int, hurtBottom: Int, singleHurt: Boolean
+    ): Boolean {
+        if (hurtBoxes.isEmpty()) return false
+        syncCollisionBoxes()
         val bounds = attackBounds ?: return false
-        if (!overlapsHurtBox(bounds, hurtBoxes)) return false
+        if (!bounds.overlaps(x, y, hurtLeft, hurtTop, hurtRight, hurtBottom)) return false
         // A single attack box is exact. Multiple boxes can leave gaps inside their bounds.
-        if (attackBoxCount == 1) return true
-        for (box in boxes) {
-            if (box.attack && overlapsHurtBox(box.offsets, hurtBoxes)) return true
+        if (attackBoxCount == 1) return singleHurt || overlapsHurtBox(bounds, hurtBoxes)
+        for (i in attackBoxes.indices) {
+            val offsets = attackBoxes[i]
+            if (singleHurt) {
+                if (offsets.overlaps(x, y, hurtLeft, hurtTop, hurtRight, hurtBottom)) return true
+            } else if (overlapsHurtBox(offsets, hurtBoxes)) {
+                return true
+            }
         }
         return false
     }
@@ -327,11 +357,78 @@ class CoreProjectile(
         if (index != action.index) action.selectElement(index + 1)
     }
     fun outside(arena: ArenaRules): Boolean =
-        x.toLong() < arena.left.toLong()-stageBound && vx < 0 ||
-        x.toLong() > arena.right.toLong()+stageBound && vx > 0 ||
-        y.toLong() < arena.ground.toLong()+heightTop && vy < 0 ||
-        y.toLong() > arena.ground.toLong()+heightBottom && vy > 0
+        vx < 0 && x.toLong() < arena.left.toLong()-stageBound ||
+        vx > 0 && x.toLong() > arena.right.toLong()+stageBound ||
+        vy < 0 && y.toLong() < arena.ground.toLong()+heightTop ||
+        vy > 0 && y.toLong() > arena.ground.toLong()+heightBottom
 }
+
+internal class ClashBody {
+    lateinit var projectile: CoreProjectile
+    var x1 = 0
+    var y1 = 0
+    var x2 = 0
+    var y2 = 0
+    var leftSide = false
+    // The sweep tests bounding rectangles first; expand multi-box shots only for overlapping pairs.
+    private var boxes: List<MugenRect>? = null
+    fun reset(p: CoreProjectile, left: Boolean) {
+        projectile = p
+        leftSide = left
+        boxes = null
+    }
+    fun intersectsBounds(other: ClashBody): Boolean =
+        x1 < other.x2 && x2 > other.x1 && y1 < other.y2 && y2 > other.y1
+    private fun exactBoxes() = boxes ?: projectile.clashBoxes().also { boxes = it }
+    fun overlaps(other: ClashBody): Boolean {
+        if (projectile.singleClashBox) {
+            if (other.projectile.singleClashBox) return true
+            val ob = other.exactBoxes()
+            for (i in ob.indices) if (ob[i].intersects(x1, y1, x2, y2)) return true
+            return false
+        }
+        if (other.projectile.singleClashBox) {
+            val ab = exactBoxes()
+            for (i in ab.indices) if (ab[i].intersects(other.x1, other.y1, other.x2, other.y2)) return true
+            return false
+        }
+        val ab = exactBoxes()
+        val ob = other.exactBoxes()
+        for (i in ab.indices) {
+            val a = ab[i]
+            for (j in ob.indices) if (a.intersects(ob[j])) return true
+        }
+        return false
+    }
+}
+
+private class TargetHurt {
+    var valid = false
+    var boxes: List<MugenRect> = emptyList()
+    var x1 = 0; var y1 = 0; var x2 = 0; var y2 = 0
+    fun invalidate() { valid = false; boxes = emptyList() }
+    fun load(target: FightingCharacter): TargetHurt {
+        if (valid) return this
+        val list = target.hurtBoxes()
+        boxes = list
+        if (list.isNotEmpty()) {
+            val first = list[0]
+            var left = first.x1; var top = first.y1; var right = first.x2; var bottom = first.y2
+            for (i in 1 until list.size) {
+                val b = list[i]
+                if (b.x1 < left) left = b.x1
+                if (b.y1 < top) top = b.y1
+                if (b.x2 > right) right = b.x2
+                if (b.y2 > bottom) bottom = b.y2
+            }
+            x1 = left; y1 = top; x2 = right; y2 = bottom
+        }
+        valid = true
+        return this
+    }
+}
+
+private val CLASH_X1_ORDER = Comparator<ClashBody> { a, b -> a.x1.compareTo(b.x1) }
 
 /**
  * Separate owning collection. Never shares mutable input, variables or state
@@ -346,6 +443,12 @@ class CoreEntities(private val match: DeterministicFight) {
     var maxHelpers = 56
     var maxProjectiles = 256
     private val pendingRequests = mutableListOf<EntityRequest>()
+    private val activeShots = ArrayList<CoreProjectile>()
+    private val clashPool = ArrayList<ClashBody>()
+    private val activeClashBodies = ArrayList<ClashBody>()
+    private val clashPairs = ArrayList<ClashPair>()
+    private val p1Hurt = TargetHurt()
+    private val p2Hurt = TargetHurt()
     private data class BlockedHelper(val side: Int, val actor: Int, val controllerState: Int, val id: Int, val startState: Int)
     private var blockedHelperSpawns = 0L
     private var lastBlockedHelper: BlockedHelper? = null
@@ -506,123 +609,194 @@ class CoreEntities(private val match: DeterministicFight) {
     }
 
     fun resolveContacts(errors: MutableSet<String>) {
-        projectileRemovals.removeAll { !match.pauses.entityFrozen(it.pauseMoves) && !it.advanceRemoval() }
+        if (projectileRemovals.isNotEmpty()) {
+            projectileRemovals.removeAll { !match.pauses.entityFrozen(it.pauseMoves) && !it.advanceRemoval() }
+        }
         if (helpers.isEmpty() && projectiles.isEmpty()) return
         // Special moves can have dozens of helpers/projectiles against the
         // same victim. Reuse its immutable world-space hurtboxes *within this
         // one tick* and invalidate immediately when a hit changes its state.
         // This does not cache across movement, ticks or hit-state transitions.
-        val targetHurt = mutableMapOf<FightingCharacter, List<MugenRect>>()
-        fun hurt(target: FightingCharacter): List<MugenRect> =
-            targetHurt.getOrPut(target) { target.hurtBoxes() }
-        val current = helpers.toList()
-        for (helper in current) {
-            if (helper.actor.destroyed || helper.actor.globalPauseThisTick) continue
-            val enemy = helper.actor.opponent ?: match.p2
-            val hit = helper.actor.activeHitDef
-            if (hit != null && !helper.actor.hitPauseThisTick && helper.actor.hitPauseLeft == 0 && enemy.canReceive(hit) &&
-                helper.actor.canHit(enemy.id) &&
-                helper.actor.attackBoxes().any { a -> hurt(enemy).any { a.intersects(it) } }) {
-                val guarded = enemy.blocks(hit)
-                helper.actor.markHit(enemy.id)
-                helper.actor.recordMoveContact(guarded)
-                helper.actor.hitPauseLeft = if (guarded) hit.guardPause else hit.hitPause
-                match.contacts.add(FightContact(helper.actor.id, enemy.id, guarded,
-                    CoreDamage.contact(hit,helper.actor,enemy,guarded)))
-                enemy.receiveHit(hit, helper.actor.facingRight, guarded, helper.actor)
-                targetHurt.remove(enemy) // Next helper sees the new hit animation.
+        p1Hurt.invalidate()
+        p2Hurt.invalidate()
+        var extraHurt: MutableMap<FightingCharacter, TargetHurt>? = null
+        fun hurtFor(target: FightingCharacter): TargetHurt = when {
+            target === match.p1 -> p1Hurt.load(target)
+            target === match.p2 -> p2Hurt.load(target)
+            else -> (extraHurt ?: mutableMapOf<FightingCharacter, TargetHurt>().also { extraHurt = it })
+                .getOrPut(target) { TargetHurt() }.load(target)
+        }
+        fun invalidateHurt(target: FightingCharacter) {
+            when {
+                target === match.p1 -> p1Hurt.invalidate()
+                target === match.p2 -> p2Hurt.invalidate()
+                else -> extraHurt?.remove(target)
             }
         }
-        val shots = ArrayList<CoreProjectile>(projectiles.size)
-        for (projectile in projectiles) {
-            if (!projectile.alive || match.pauses.entityFrozen(projectile.pauseMoves)) continue
-            val arena=match.arena
-            if(projectile.hitPauseLeft == 0 && arena != null && projectile.outside(arena)) {
-                projectile.ticksLeft=0
+        if (helpers.isNotEmpty()) {
+            val current = helpers.toList()
+            for (helper in current) {
+                if (helper.actor.destroyed || helper.actor.globalPauseThisTick) continue
+                val enemy = helper.actor.opponent ?: match.p2
+                val hit = helper.actor.activeHitDef
+                if (hit != null && !helper.actor.hitPauseThisTick && helper.actor.hitPauseLeft == 0 && enemy.canReceive(hit) &&
+                    helper.actor.canHit(enemy.id) &&
+                    helper.actor.attackBoxes().any { a -> hurtFor(enemy).boxes.any { a.intersects(it) } }) {
+                    val guarded = enemy.blocks(hit)
+                    helper.actor.markHit(enemy.id)
+                    helper.actor.recordMoveContact(guarded)
+                    helper.actor.hitPauseLeft = if (guarded) hit.guardPause else hit.hitPause
+                    match.contacts.add(FightContact(helper.actor.id, enemy.id, guarded,
+                        CoreDamage.contact(hit,helper.actor,enemy,guarded)))
+                    enemy.receiveHit(hit, helper.actor.facingRight, guarded, helper.actor)
+                    invalidateHurt(enemy) // Next helper sees the new hit animation.
+                }
+            }
+        }
+        var anyDeadProjectile = false
+        var activeSides = 0
+        val shots = activeShots
+        shots.clear()
+        val arena = match.arena
+        val paused = match.pauses.active
+        for (i in projectiles.indices) {
+            val projectile = projectiles[i]
+            if (!projectile.alive) {
+                anyDeadProjectile = true
+                continue
+            }
+            if (paused && match.pauses.entityFrozen(projectile.pauseMoves)) continue
+            if (projectile.hitPauseLeft == 0 && arena != null && projectile.outside(arena)) {
+                projectile.ticksLeft = 0
+                anyDeadProjectile = true
                 continue
             }
             projectile.advancedInContactPhase = projectile.step()
+            if (!projectile.alive) anyDeadProjectile = true
+            if (projectile.canClash()) activeSides = activeSides or (if (projectile.owner.opponent === match.p2) 1 else 2)
             shots.add(projectile)
         }
-        resolveClashes(shots)
-        for (shot in shots) CoreGuardDistance.projectile(match, shot, shot.advancedInContactPhase)
-        for (projectile in shots) {
+        if (activeSides == 3 && resolveClashes(shots)) anyDeadProjectile = true
+        if (activeSides != 0) {
+            val noHelpers = helpers.isEmpty()
+            for (i in shots.indices) {
+                if (noHelpers) {
+                    val needP2 = activeSides and 1 != 0 && !match.p2.inGuardDistance
+                    val needP1 = activeSides and 2 != 0 && !match.p1.inGuardDistance
+                    if (!needP1 && !needP2) break
+                }
+                val shot = shots[i]
+                CoreGuardDistance.projectile(match, shot, shot.advancedInContactPhase)
+            }
+        }
+        for (i in shots.indices) {
+            val projectile = shots[i]
             if (!projectile.advancedInContactPhase) continue
             val enemy = projectile.owner.opponent ?: match.p2
             if (!projectile.canHit(enemy.id) || !enemy.canReceive(projectile.hit)) continue
-            if (projectile.connects(hurt(enemy))) {
+            val target = hurtFor(enemy)
+            if (projectile.connects(target.boxes, target.x1, target.y1, target.x2, target.y2, target.boxes.size == 1)) {
                 val guarded = enemy.blocks(projectile.hit)
                 match.contacts.add(FightContact(projectile.entityId, enemy.id, guarded,
                     CoreDamage.contact(projectile.hit,projectile.owner,enemy,guarded)))
                 projectile.owner.projectileHistory.record(projectile.projectileId,
                     if(guarded)ProjectileContactKind.GUARDED else ProjectileContactKind.HIT,match.frame,errors)
                 enemy.receiveHit(projectile.hit, projectile.facingRight, guarded, projectile.owner, projectile)
-                targetHurt.remove(enemy)
+                invalidateHurt(enemy)
                 projectile.onContact(guarded)
+                if (!projectile.alive) anyDeadProjectile = true
             }
         }
-        helpers.removeAll { it.actor.destroyed }
-        projectiles.removeAll {
-            if (it.alive) false else {
-                if (it.beginRemoval(errors)) projectileRemovals.add(it)
-                true
+        shots.clear()
+        p1Hurt.invalidate()
+        p2Hurt.invalidate()
+        if (helpers.isNotEmpty()) helpers.removeAll { it.actor.destroyed }
+        if (anyDeadProjectile) {
+            projectiles.removeAll {
+                if (it.alive) false else {
+                    if (it.beginRemoval(errors)) projectileRemovals.add(it)
+                    true
+                }
             }
         }
-        add(pendingRequests, errors)
-        pendingRequests.clear()
+        if (pendingRequests.isNotEmpty()) {
+            val previousProjectiles = projectiles.size
+            val previousHelpers = helpers.size
+            add(pendingRequests, errors)
+            pendingRequests.clear()
+            val start = if (helpers.size != previousHelpers) 0 else previousProjectiles
+            for (i in start until projectiles.size) {
+                val shot = projectiles[i]
+                if (!match.pauses.entityFrozen(shot.pauseMoves)) CoreGuardDistance.projectile(match, shot)
+            }
+        }
     }
 
-    private class ClashBody(val projectile: CoreProjectile, val bounds: MugenRect, val leftSide: Boolean) {
-        // The sweep has already tested both bounding rectangles. A one-box
-        // shot is exact. Expand multi-box shots only for candidate pairs.
-        private var boxes: List<MugenRect>? = null
-        private fun exactBoxes() = boxes ?: projectile.clashBoxes().also { boxes = it }
-        fun overlaps(other: ClashBody): Boolean {
-            if (projectile.singleClashBox) return other.projectile.singleClashBox || other.exactBoxes().any(bounds::intersects)
-            if (other.projectile.singleClashBox) return exactBoxes().any(other.bounds::intersects)
-            return exactBoxes().any { a -> other.exactBoxes().any(a::intersects) }
-        }
-    }
     private data class ClashPair(val a: ClashBody,val b: ClashBody,val distance: Double)
 
-    private fun resolveClashes(shots: List<CoreProjectile>) {
-        // No clash geometry or pair allocations for one-sided projectile streams.
-        var sides = 0
-        for (p in shots) {
+    private fun resolveClashes(shots: List<CoreProjectile>): Boolean {
+        val bodies = activeClashBodies
+        bodies.clear()
+        var poolIndex = 0
+        for (i in shots.indices) {
+            val p = shots[i]
             if (!p.canClash()) continue
-            sides = sides or (if (p.owner.opponent === match.p2) 1 else 2)
-            if (sides == 3) break
+            val body = if (poolIndex < clashPool.size) clashPool[poolIndex] else ClashBody().also { clashPool.add(it) }
+            body.reset(p, p.owner.opponent === match.p2)
+            if (p.writeClashBounds(body)) {
+                bodies.add(body)
+                poolIndex++
+            }
         }
-        if (sides != 3) return
-        val bodies=shots.mapNotNull { p ->
-            if (!p.canClash()) return@mapNotNull null
-            val bounds = p.clashBounds() ?: return@mapNotNull null
-            ClashBody(p, bounds, p.owner.opponent === match.p2)
-        }.sortedBy { it.bounds.x1 }
-        val pairs=mutableListOf<ClashPair>()
-        for(i in bodies.indices)for(j in i+1 until bodies.size) {
-            val a=bodies[i];val b=bodies[j]
-            // Every later left edge is at least this far right.
-            if (b.bounds.x1 >= a.bounds.x2) break
-            if(a.leftSide == b.leftSide || !a.bounds.intersects(b.bounds))continue
-            if(!a.overlaps(b))continue
-            // Double distance avoids Long overflow at opposite fixed-point limits.
-            val dx=a.projectile.x.toDouble()-b.projectile.x
-            val dy=a.projectile.y.toDouble()-b.projectile.y
-            val distance = dx*dx + dy*dy
-            // Range order must not change the contact IDs or distance tie-breaks.
-            pairs.add(if (a.projectile.entityId < b.projectile.entityId) ClashPair(a,b,distance) else ClashPair(b,a,distance))
+        if (bodies.size < 2) {
+            bodies.clear()
+            return false
         }
-        pairs.sortWith(compareBy<ClashPair> { it.distance }
-            .thenBy { it.a.projectile.entityId }.thenBy { it.b.projectile.entityId })
-        for(pair in pairs) {
-            val a=pair.a.projectile;val b=pair.b.projectile
-            if(!a.canClash() || !b.canClash())continue
-            val ap=a.priority;val bp=b.priority
-            a.clash(bp);b.clash(ap)
-            if(a.cancelled)a.owner.projectileHistory.record(a.projectileId,ProjectileContactKind.CANCEL,match.frame,match.issues)
-            if(b.cancelled)b.owner.projectileHistory.record(b.projectileId,ProjectileContactKind.CANCEL,match.frame,match.issues)
-            clashes.add(ProjectileClash(a.entityId,b.entityId,a.cancelled,b.cancelled))
+        bodies.sortWith(CLASH_X1_ORDER)
+        val pairs = clashPairs
+        pairs.clear()
+        for (i in bodies.indices) {
+            val a = bodies[i]
+            val ax2 = a.x2
+            for (j in i + 1 until bodies.size) {
+                val b = bodies[j]
+                // Every later left edge is at least this far right.
+                if (b.x1 >= ax2) break
+                if (a.leftSide == b.leftSide || !a.intersectsBounds(b)) continue
+                if (!a.overlaps(b)) continue
+                // Double distance avoids Long overflow at opposite fixed-point limits.
+                val dx = a.projectile.x.toDouble() - b.projectile.x
+                val dy = a.projectile.y.toDouble() - b.projectile.y
+                val distance = dx * dx + dy * dy
+                // Range order must not change the contact IDs or distance tie-breaks.
+                pairs.add(if (a.projectile.entityId < b.projectile.entityId) ClashPair(a, b, distance) else ClashPair(b, a, distance))
+            }
         }
+        var anyCancelled = false
+        if (pairs.isNotEmpty()) {
+            if (pairs.size > 1) {
+                pairs.sortWith(compareBy<ClashPair> { it.distance }
+                    .thenBy { it.a.projectile.entityId }.thenBy { it.b.projectile.entityId })
+            }
+            for (i in pairs.indices) {
+                val pair = pairs[i]
+                val a = pair.a.projectile; val b = pair.b.projectile
+                if (!a.canClash() || !b.canClash()) continue
+                val ap = a.priority; val bp = b.priority
+                a.clash(bp); b.clash(ap)
+                if (a.cancelled) {
+                    anyCancelled = true
+                    a.owner.projectileHistory.record(a.projectileId, ProjectileContactKind.CANCEL, match.frame, match.issues)
+                }
+                if (b.cancelled) {
+                    anyCancelled = true
+                    b.owner.projectileHistory.record(b.projectileId, ProjectileContactKind.CANCEL, match.frame, match.issues)
+                }
+                clashes.add(ProjectileClash(a.entityId, b.entityId, a.cancelled, b.cancelled))
+            }
+            pairs.clear()
+        }
+        bodies.clear()
+        return anyCancelled
     }
 }

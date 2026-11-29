@@ -8,17 +8,29 @@ internal data class CoreHitOverride(
  * slot wins. As with hit filters, finite clocks include hitpause ticks. */
 internal class CoreHitOverrides {
     private val slots=arrayOfNulls<CoreHitOverride>(8)
+    private var activeCount = 0
+    internal val hasActive: Boolean get() = activeCount > 0
+    private fun setSlot(index: Int, value: CoreHitOverride?) {
+        if (slots[index] != null) activeCount--
+        slots[index] = value
+        if (value != null) activeCount++
+    }
     fun remaining(slot: Int): Int = slots.getOrNull(slot)?.left ?: 0
     fun beginTick() {
+        if (activeCount == 0) return
         for(i in slots.indices) {
             val value=slots[i] ?: continue
-            if(value.left > 0 && --value.left == 0)slots[i]=null
+            if(value.left > 0 && --value.left == 0) setSlot(i, null)
         }
     }
     fun matching(hit: HitDefinition): CoreHitOverride? {
-        if(slots.all { it == null })return null
+        if (activeCount == 0) return null
         val attribute=hit.attribute()
-        return slots.firstOrNull { it != null && it.attribute.matches(attribute) }
+        for (i in slots.indices) {
+            val value = slots[i]
+            if (value != null && value.attribute.matches(attribute)) return value
+        }
+        return null
     }
     fun execute(actor: FightingCharacter,controller: StateController,errors: MutableSet<String>) {
         try {
@@ -39,7 +51,7 @@ internal class CoreHitOverrides {
             val raw=args["attr"]
             val attribute=raw?.let(CoreHitAttribute::parse)
             if(time == 0 || raw != null && raw.isBlank()) {
-                slots[slot]=null
+                setSlot(slot, null)
                 return
             }
             require(attribute != null && args["stateno"] != null) { "HitOverride requires attr and stateno" }
@@ -48,7 +60,7 @@ internal class CoreHitOverrides {
                 "HitOverride destination must exist in the actor's own state bank: $state"
             }
             // Invalid parameters never replace a working route.
-            slots[slot]=CoreHitOverride(attribute,state,forceAir != 0,time)
+            setSlot(slot, CoreHitOverride(attribute,state,forceAir != 0,time))
         }catch(e: IllegalArgumentException) {
             errors.add("Invalid HitOverride: ${e.message}")
         }

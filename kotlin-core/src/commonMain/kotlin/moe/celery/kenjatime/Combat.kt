@@ -59,10 +59,13 @@ data class HitDefinition(
 ) {
     // Each hit keeps its own parsed inputs. Eligibility still depends on the
     // current target, and a data-class copy starts with its new authored values.
-    private var contactFlags: String? = null
+    private var contactFlagMask: Int = 0
     private var contactAttribute: CoreHitAttribute? = null
-    internal fun flags(errors: MutableSet<String>): String? =
-        contactFlags ?: CoreHitFlags.parse(hitFlag, errors).also { contactFlags = it }
+    internal fun flagMask(errors: MutableSet<String>): Int {
+        val cached = contactFlagMask
+        if (cached != 0) return cached
+        return CoreHitFlags.parseMask(hitFlag, errors).also { contactFlagMask = it }
+    }
     internal fun attribute(): CoreHitAttribute =
         contactAttribute ?: CoreHitAttribute.parse(attr).also { contactAttribute = it }
 
@@ -1316,15 +1319,18 @@ class FightingCharacter(
     }
     fun canReceive(hit: HitDefinition): Boolean {
         if (life <= 0 || world?.pauses?.unhittable(this) == true) return false
-        if (!hitFilters.allows(hit,world?.issues ?: evaluationIssues))return false
-        try {
-            if(hitOverrides.matching(hit) != null &&
-                (hit.p1State != null || hit.p2State != null && hit.p2GetP1State))return false
-        }catch(e: IllegalArgumentException) {
-            (world?.issues ?: evaluationIssues).add("Invalid incoming hit attribute: ${e.message}")
-            return false
+        val errors = world?.issues ?: evaluationIssues
+        if (!hitFilters.allows(hit, errors)) return false
+        if (hitOverrides.hasActive) {
+            try {
+                if (hitOverrides.matching(hit) != null &&
+                    (hit.p1State != null || hit.p2State != null && hit.p2GetP1State)) return false
+            } catch (e: IllegalArgumentException) {
+                errors.add("Invalid incoming hit attribute: ${e.message}")
+                return false
+            }
         }
-        return CoreHitFlags.allows(hit,this,world?.issues ?: evaluationIssues)
+        return CoreHitFlags.allows(hit, this, errors)
     }
     fun receiveHit(hit: HitDefinition, attackerFacingRight: Boolean, guarded: Boolean = false,
                    attacker: FightingCharacter? = null, projectile: CoreProjectile? = null) {
@@ -1600,16 +1606,31 @@ class DeterministicFight(val p1: FightingCharacter, val p2: FightingCharacter) {
         }
         if (ah != null) p2.receiveHit(ah, p1.facingRight, guardB, p1)
         if (bh != null) p1.receiveHit(bh, p2.facingRight, guardA, p2)
-        var spawned = p1.flushEntityRequests() + p2.flushEntityRequests()
+        val r1 = p1.flushEntityRequests()
+        val r2 = p2.flushEntityRequests()
+        var spawned = when {
+            r1.isEmpty() -> r2
+            r2.isEmpty() -> r1
+            else -> r1 + r2
+        }
         if (allowCombat) {
             if (p1.definition.mugen11Timing || p2.definition.mugen11Timing)
                 spawned = entities.addLaunchProjectiles(spawned, issues)
             entities.resolveContacts(issues)
         }
         finishContactPhase()
-        entities.add(spawned, issues)
-        if(allowCombat)for(shot in entities.projectiles)if(!pauses.entityFrozen(shot.pauseMoves))
-            CoreGuardDistance.projectile(this,shot)
+        if (spawned.isNotEmpty()) {
+            val previousProjectiles = entities.projectiles.size
+            val previousHelpers = entities.helpers.size
+            entities.add(spawned, issues)
+            if (allowCombat) {
+                val start = if (entities.helpers.size != previousHelpers) 0 else previousProjectiles
+                for (i in start until entities.projectiles.size) {
+                    val shot = entities.projectiles[i]
+                    if (!pauses.entityFrozen(shot.pauseMoves)) CoreGuardDistance.projectile(this, shot)
+                }
+            }
+        }
         effects.advance()
         commonAnimations.advance()
         CoreAfterImages.finishTick(this)

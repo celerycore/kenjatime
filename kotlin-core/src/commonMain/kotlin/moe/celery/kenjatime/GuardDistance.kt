@@ -12,6 +12,16 @@ internal object CoreGuardDistance {
         return distance>0 && distance<range
     }
     fun beginPhase(fight: DeterministicFight,enabled: Boolean) {
+        if (fight.entities.helpers.isEmpty()) {
+            val p1 = fight.p1
+            val p2 = fight.p2
+            p1.inGuardDistance = false
+            p2.inGuardDistance = false
+            if (!enabled || p1.destroyed || p2.destroyed) return
+            if (p1.moveType == "A" && inside(p1.posX, p1.facingRight, p1.guardDistance, p2)) p2.inGuardDistance = true
+            if (p2.moveType == "A" && inside(p2.posX, p2.facingRight, p2.guardDistance, p1)) p1.inGuardDistance = true
+            return
+        }
         val roster=actors(fight)
         for(actor in roster)actor.inGuardDistance=false
         if(!enabled)return
@@ -21,11 +31,14 @@ internal object CoreGuardDistance {
         }
     }
     fun projectile(fight: DeterministicFight,shot: CoreProjectile,finalTick: Boolean=false) {
+        val helpers = fight.entities.helpers
+        val first = firstSide(shot.owner, fight)
+        val target = if (first) fight.p2 else fight.p1
+        if (helpers.isEmpty() && target.inGuardDistance) return
         if(shot.cancelled || shot.hitsLeft<=0 || !shot.alive && !finalTick)return
         if(!shot.validGuardAttribute)return
-        val first = firstSide(shot.owner, fight)
-        latch(shot, if (first) fight.p2 else fight.p1)
-        for(helper in fight.entities.helpers) {
+        latch(shot, target)
+        for(helper in helpers) {
             if (first != firstSide(helper.actor, fight)) latch(shot, helper.actor)
         }
     }

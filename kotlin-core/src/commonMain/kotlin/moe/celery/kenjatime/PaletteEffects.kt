@@ -64,7 +64,13 @@ internal class CorePaletteEffects {
     var remaps: CorePaletteRemap = emptyMap()
     fun copyRemaps() = CorePaletteEffects().also { it.remaps = remaps }
     var effect: CorePaletteEffect?=null;private set
+    private var lastTick = -1L
     fun beginTick() { effect=effect?.let {if(it.remaining==1)null else it.copy(remaining=if(it.remaining<0)-1 else it.remaining-1,age=it.age+1)} }
+    internal fun advanceOnce(tick: Long) {
+        if (effect == null || lastTick == tick) return
+        lastTick = tick
+        beginTick()
+    }
     fun replace(next: CorePaletteEffect) {effect=next.takeUnless {it.remaining==0}}
     fun layer(): CorePaletteLayer?=effect?.resolved()?.takeUnless {it.identity}
     fun json(): String {
@@ -74,16 +80,32 @@ internal class CorePaletteEffects {
 }
 internal class CoreFightPalettes(private val fight: DeterministicFight) {
     val all=CorePaletteEffects();val background=CorePaletteEffects()
+    private var tick = 0L
     fun beginTick() {
-        val groups=linkedSetOf<CorePaletteEffects>()
+        val current = ++tick
         val pauses = fight.pauses
-        if (!pauses.backgroundFrozen) groups.addAll(listOf(all, background))
-        for (actor in listOf(fight.p1, fight.p2)) if (!pauses.frozen(actor)) groups.add(actor.paletteEffects)
-        for(h in fight.entities.helpers) if (!pauses.frozen(h.actor)) groups.add(h.actor.paletteEffects)
-        for(p in fight.entities.projectiles) if (!pauses.entityFrozen(p.pauseMoves)) groups.add(p.paletteEffects)
-        for(p in fight.entities.projectileRemovals) if (!pauses.entityFrozen(p.pauseMoves)) groups.add(p.paletteEffects)
-        for(e in fight.effects.all) if (!pauses.entityFrozen(e.config.pauseMoves)) groups.add(e.paletteEffects)
-        for(group in groups)group.beginTick()
+        if (!pauses.backgroundFrozen) {
+            all.advanceOnce(current)
+            background.advanceOnce(current)
+        }
+        if (!pauses.frozen(fight.p1)) fight.p1.paletteEffects.advanceOnce(current)
+        if (!pauses.frozen(fight.p2)) fight.p2.paletteEffects.advanceOnce(current)
+        for (h in fight.entities.helpers) {
+            val group = h.actor.paletteEffects
+            if (group.effect != null && !pauses.frozen(h.actor)) group.advanceOnce(current)
+        }
+        for (p in fight.entities.projectiles) {
+            val group = p.paletteEffects
+            if (group.effect != null && !pauses.entityFrozen(p.pauseMoves)) group.advanceOnce(current)
+        }
+        for (p in fight.entities.projectileRemovals) {
+            val group = p.paletteEffects
+            if (group.effect != null && !pauses.entityFrozen(p.pauseMoves)) group.advanceOnce(current)
+        }
+        for (e in fight.effects.all) {
+            val group = e.paletteEffects
+            if (group.effect != null && !pauses.entityFrozen(e.config.pauseMoves)) group.advanceOnce(current)
+        }
     }
     fun layers(group: CorePaletteEffects): List<CorePaletteLayer> = listOfNotNull(group.layer(),all.layer())
     fun backgroundLayers(): List<CorePaletteLayer> = listOfNotNull(background.layer(),all.layer())

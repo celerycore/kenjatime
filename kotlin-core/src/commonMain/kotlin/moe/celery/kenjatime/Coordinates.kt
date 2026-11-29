@@ -67,6 +67,19 @@ internal class ScaledBoxOffsets(private val left: Long, private val top: Long,
     inline fun <T> translate(x: Int, y: Int, result: (Int, Int, Int, Int) -> T): T =
         result(translateAxis(x, left), translateAxis(y, top), translateAxis(x, right), translateAxis(y, bottom))
 
+    internal fun overlaps(x: Int, y: Int, hx1: Int, hy1: Int, hx2: Int, hy2: Int): Boolean {
+        val xl = x.toLong()
+        if (xl + right <= hx1.toLong() || xl + left >= hx2.toLong()) return false
+        val yl = y.toLong()
+        if (yl + bottom <= hy1.toLong() || yl + top >= hy2.toLong()) return false
+        val l = translateAxis(x, left)
+        val r = translateAxis(x, right)
+        if (l >= r) return false
+        val t = translateAxis(y, top)
+        val b = translateAxis(y, bottom)
+        return t < b && hx1 < r && hx2 > l && hy1 < b && hy2 > t
+    }
+
     private fun translateAxis(origin: Int, offset: Long): Int {
         val bounded = offset.coerceIn(Int.MIN_VALUE.toLong() - origin, Int.MAX_VALUE.toLong() - origin)
         return (origin + bounded).toInt()
