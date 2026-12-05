@@ -67,10 +67,21 @@ object CorePresentationPlanner {
             .append(healthBarWidth(fight.p1.life,fight.p1.definition.maxLife))
             .append(',').append(healthBarWidth(fight.p2.life,fight.p2.definition.maxLife))
             .append("],\"draws\":[")
+        fun layerJson(layers: List<CorePaletteLayer>) =
+            layers.joinToString(prefix="[", postfix="]", separator=",") { it.json() }
+        val globalLayer = fight.palettes.all.layer()
+        val globalJson = globalLayer?.let { "[${it.json()}]" } ?: "[]"
+        // Fighters, helpers and projectiles can share the same palette family.
+        // A new snapshot samples the live effects again, including sine phase.
+        val familyJson = mutableMapOf<CorePaletteEffects, String>()
+        fun paletteJson(group: CorePaletteEffects): String {
+            if (group.effect == null) return globalJson
+            return familyJson.getOrPut(group) { layerJson(listOfNotNull(group.layer(), globalLayer)) }
+        }
         fun draw(side: Int, kind: String, x256: Int, y256: Int,
                  facingRight: Boolean, action: AirAnimationPlayer?,
                  definition: FighterDefinition, life: Int, effect: CoreExplod? = null,projectile: CoreProjectile? = null,priority: Long = 0,actor: FightingCharacter? = null,
-                 pose: CoreActorPose?=actor?.let {CoreActorPose.capture(it,fight.frame)},trail: CoreAfterImageDraw?=null,ownerId: Int=0,commonScale: Double?=null) {
+                 pose: CoreActorPose?=null,trail: CoreAfterImageDraw?=null,ownerId: Int=0,commonScale: Double?=null) {
             if(fight.environment.color?.under == false && effect?.config?.onTop != true && kind != "superpause")return
             val frame = if(pose!=null)pose.frame else action?.visualFrame()
             val blend=trail?.blend ?: actor?.drawBlend ?: frame?.blend ?: SpriteBlend.NORMAL
@@ -160,16 +171,15 @@ object CorePresentationPlanner {
                     json.append(",\"remapPalette\":").append(it.json())
                 }
             }
-            val paletteLayers = when {
-                trail != null -> trail.layers
-                kind == "superpause" || kind == "gameanim" -> listOfNotNull(fight.palettes.all.layer())
-                else -> fight.palettes.layers(actor?.paletteEffects ?: projectile?.paletteEffects
+            val palette = when {
+                trail != null -> layerJson(trail.layers)
+                kind == "superpause" || kind == "gameanim" -> globalJson
+                else -> paletteJson(actor?.paletteEffects ?: projectile?.paletteEffects
                     ?: effect?.paletteEffects ?: fight.p1.paletteEffects)
             }
             json
                 .append(",\"blend\":").append(blend.json())
-                .append(",\"palFX\":").append(paletteLayers
-                    .joinToString(prefix="[",postfix="]",separator=",") {it.json()})
+                .append(",\"palFX\":").append(palette)
                 .append("},")
         }
         data class PlannedDraw(val priority: Long,val order: Int,val append: () -> Unit)
@@ -178,18 +188,23 @@ object CorePresentationPlanner {
         fun actorDraw(side: Int,kind: String,actor: FightingCharacter) {
             if("invisible" in actor.asserted)return
             val priority=actor.spritePriority.toLong()
-            for(trail in actor.afterImages?.draws(actor,fight.palettes.all.layer()).orEmpty().asReversed())enqueue(trail.priority) {
+            for(trail in actor.afterImages?.draws(actor,globalLayer).orEmpty().asReversed())enqueue(trail.priority) {
                 val pose=trail.pose
                 draw(side,"afterimage",pose.x,pose.y,pose.facingRight,null,pose.definition,0,
                     priority=trail.priority,pose=pose,trail=trail,ownerId=actor.id)
             }
-            enqueue(priority) { draw(side,kind,actor.posX,actor.posY,actor.facingRight,actor.animation,
-                actor.animationOwner.definition,actor.life,priority=priority,actor=actor) }
+            enqueue(priority) {
+                val pose = actor.presentationPose(fight.frame)
+                draw(side,kind,actor.posX,actor.posY,actor.facingRight,null,
+                    pose.definition,actor.life,priority=priority,actor=actor,pose=pose)
+            }
         }
         actorDraw(0,"fighter",fight.p1)
         actorDraw(1,"fighter",fight.p2)
         for(helper in fight.entities.helpers)actorDraw(if(helper.actor.opponent === fight.p2)0 else 1,"helper",helper.actor)
-        for(projectile in fight.entities.projectiles)enqueue(projectile.spritePriority.toLong()) {
+        val projectiles = if (fight.entities.projectileRemovals.isEmpty()) fight.entities.projectiles
+            else (fight.entities.projectiles + fight.entities.projectileRemovals).sortedBy { it.entityId }
+        for(projectile in projectiles)enqueue(projectile.spritePriority.toLong()) {
             draw(if(projectile.owner.opponent === fight.p2)0 else 1,"projectile",projectile.x,projectile.y,
                 projectile.facingRight,projectile.action,projectile.owner.definition,0,projectile=projectile,priority=projectile.spritePriority.toLong())
         }

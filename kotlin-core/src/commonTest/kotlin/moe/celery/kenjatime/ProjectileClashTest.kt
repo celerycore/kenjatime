@@ -81,6 +81,31 @@ class ProjectileClashTest {
         assertEquals(listOf(ProjectileClash(a.entityId,b.entityId,true,true)),w.entities.clashes)
     }
 
+    @Test fun heldClashRemovalReleasesEverySlotAfterTheLastFlightPose() {
+        val definition = FighterDefinition.fromScript("1.1 clash", air, idle,
+            defText="[Info]\nmugenversion=1.1", useAuthoredStateDefs=true)
+        val w = DeterministicFight(FightingCharacter(definition, 1), FightingCharacter(definition, 2))
+        val volley = List(w.entities.maxProjectiles) { i ->
+            val owner = if (i % 2 == 0) w.p1 else w.p2
+            // Each pair shares a lane. Action 201 starts held and 205 ends held.
+            val end = if (i % 2 == 0) 201 else 205
+            EntityRequest.Projectile(owner, i + 1, 204, i / 2 * 20 * Fixed.ONE, -80 * Fixed.ONE,
+                0, 0, -1, HitDefinition(), facingRight=true, origin=ProjectileOrigin(0, 0),
+                removal=ProjectileRemoval(-1, -1, end, 0, 0))
+        }
+        w.entities.add(volley, w.issues)
+        w.step()
+        assertEquals(volley.size / 2, w.entities.clashes.size)
+        assertTrue(w.entities.projectiles.isEmpty())
+        assertEquals(volley.size, w.entities.projectileRemovals.size)
+        assertTrue(w.entities.projectileRemovals.all { it.action.action.number == 204 })
+        w.step()
+        assertTrue(w.entities.projectileRemovals.isEmpty())
+        w.entities.add(volley, w.issues)
+        assertEquals(volley.size, w.entities.projectiles.size)
+        assertTrue(w.issues.isEmpty(), w.issues.toString())
+    }
+
     @Test fun higherPrioritySpendsOnePriorityWithoutSpendingAHit() {
         for(reverse in listOf(false,true)) {
             val w=fight()
@@ -157,6 +182,21 @@ class ProjectileClashTest {
     @Test fun broadphaseBoundsDoNotFillTheGapsBetweenActualBoxes() {
         val w=fight();val a=spawn(w,anim=203);val b=spawn(w,w.p2,anim=204)
         w.step();assertTrue(a.alive);assertTrue(b.alive);assertTrue(w.entities.clashes.isEmpty())
+    }
+
+    @Test fun clippedMultiBoxBoundsDoNotFillGapsAtTheCoordinateLimit() {
+        val w = fight()
+        val split = spawn(w, anim = 203)
+        val narrow = spawn(w, w.p2, anim = 204)
+        split.x = Int.MAX_VALUE - 5 * Fixed.ONE
+        narrow.x = Int.MAX_VALUE - 2 * Fixed.ONE
+        // The right component is fully clipped. The broad bounds still span
+        // this gap, so the surviving left component must decide the clash.
+        w.step()
+        assertTrue(w.entities.clashes.isEmpty())
+        narrow.x = Int.MAX_VALUE - 25 * Fixed.ONE
+        w.step()
+        assertTrue(split.cancelled && narrow.cancelled)
     }
 
     @Test fun launchFacingAndLocalcoordControlClashGeometry() {

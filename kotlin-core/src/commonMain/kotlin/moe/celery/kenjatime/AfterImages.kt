@@ -63,12 +63,16 @@ internal class CoreAfterImages(val config: CoreAfterImageConfig) {
     fun json()="{\"time\":$duration,\"elapsed\":$elapsed,\"records\":$records,\"stored\":$stored,"+
         "\"length\":${config.length},\"timegap\":${config.timeGap},\"framegap\":${config.frameGap},\"restgap\":$restGap}"
     companion object {
+        private fun finishActor(actor: FightingCharacter, nextFrame: Long) {
+            val trail=actor.afterImages ?: return
+            if(actor.destroyed || !trail.active)actor.afterImages=null
+            else if (!actor.globalPauseThisTick) trail.capture(actor,nextFrame)
+        }
         fun finishTick(fight: DeterministicFight) {
-            for(actor in listOf(fight.p1,fight.p2)+fight.entities.helpers.map {it.actor}) {
-                val trail=actor.afterImages ?: continue
-                if(actor.destroyed || !trail.active)actor.afterImages=null
-                else if (!actor.globalPauseThisTick) trail.capture(actor,fight.frame+1)
-            }
+            val nextFrame = fight.frame + 1
+            finishActor(fight.p1, nextFrame)
+            finishActor(fight.p2, nextFrame)
+            for (h in fight.entities.helpers) finishActor(h.actor, nextFrame)
         }
         fun execute(actor: FightingCharacter,controller: StateController,errors: MutableSet<String>) {
             try {

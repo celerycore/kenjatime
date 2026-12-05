@@ -61,6 +61,19 @@ class HitFilterTest {
         assertTrue(w.issues.isEmpty(),w.issues.joinToString())
     }
 
+    @Test fun copiedHitsReevaluateChangedFlagsAndAttributesAgainstTheLiveTarget() {
+        val w = fight()
+        set(w.p2, "HitBy", "value=S,AP\ntime=-1")
+        val shot = HitDefinition(attr="s, sp", hitFlag=" h ")
+        assertTrue(w.p2.canReceive(shot))
+        assertFalse(w.p2.canReceive(shot.copy(attr="S,NA")))
+        assertFalse(w.p2.canReceive(shot.copy(hitFlag="L")))
+        set(w.p2, "HitBy", "value=S,NA\ntime=-1")
+        assertFalse(w.p2.canReceive(shot))
+        assertTrue(w.p2.canReceive(shot.copy(attr="S,NA")))
+        assertTrue(w.issues.isEmpty())
+    }
+
     @Test fun notHitByComplementsStateAndAttackFieldsIndependently() {
         val w=fight()
         set(w.p2,params="value=S,NA\ntime=-1")

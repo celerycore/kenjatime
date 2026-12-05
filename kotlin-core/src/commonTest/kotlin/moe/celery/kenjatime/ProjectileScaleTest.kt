@@ -116,6 +116,23 @@ class ProjectileScaleTest {
         }
     }
 
+    @Test fun projectileContactRefreshesScaledBoxesOnAnAirElementChange() {
+        val w = fight()
+        val active = w.p1.definition.animations.getValue(200).frames.first()
+        val action = AirAction(200, listOf(active.copy(boxes = emptyList()), active.copy(duration = -1)))
+        val shot = CoreProjectile(w.p1, 3, 7, AirAnimationPlayer(action), HitDefinition(damage = 10),
+            0, 0, Fixed.ONE, 0, -1)
+        w.entities.projectiles.add(shot)
+        w.p2.posX = 8 * Fixed.ONE
+
+        w.step()
+        assertEquals(1000, w.p2.life)
+        assertTrue(shot.hitBoxes().isEmpty())
+        w.step()
+        assertEquals(990, w.p2.life)
+        assertEquals(2 * Fixed.ONE, shot.hitBoxes().single().x1)
+    }
+
     @Test fun verticalScaleChangesContactHeightWithoutMovingTheAxis() {
         for(scale in listOf(1.0,2.0)) {
             val w=fight();w.p2.posX=5*Fixed.ONE;w.p2.posY=-30*Fixed.ONE
@@ -152,6 +169,23 @@ class ProjectileScaleTest {
             repeat(3){w.step();assertEquals(1000,w.p2.life);assertTrue(w.contacts.isEmpty())}
             assertEquals(1,p.hitsLeft);assertFalse(p.alive)
         }
+    }
+
+    @Test fun attackBoundsFollowTheAirElementAndPreserveGapsAndTouchingEdges() {
+        val w = fight()
+        fun box(left: Int, right: Int) = AirBox(true, MugenRect(left, -5, right, 0))
+        val split = AirFrame(0, 0, 0, 0, 1, boxes=listOf(box(-10, -5), box(5, 10)))
+        val center = split.copy(boxes=listOf(box(-1, 1)))
+        val player = AirAnimationPlayer(AirAction(300, listOf(split, center)))
+        val shot = CoreProjectile(w.p1, 3, 1, player, HitDefinition(), 0, 0, 0, 0, -1)
+        fun target(left: Int, right: Int) = listOf(MugenRect(left * Fixed.ONE, -Fixed.ONE, right * Fixed.ONE, 0))
+        assertFalse(shot.connects(target(-5, 5)))
+        assertTrue(shot.connects(target(9, 11)))
+        player.advance()
+        assertTrue(shot.connects(target(-5, 5)))
+        assertFalse(shot.connects(target(9, 11)))
+        shot.x = 10 * Fixed.ONE
+        assertTrue(shot.connects(target(9, 11)))
     }
 
     @Test fun clashGeometryUsesTheSameAuthoredScaleAsAttacksAndSprites() {

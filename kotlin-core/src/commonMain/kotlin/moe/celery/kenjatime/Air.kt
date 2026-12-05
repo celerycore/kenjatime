@@ -9,8 +9,9 @@ data class MugenRect(val x1: Int, val y1: Int, val x2: Int, val y2: Int) {
         return MugenRect(minOf(a, b), minOf(y + y1 * scaleY, y + y2 * scaleY),
             maxOf(a, b), maxOf(y + y1 * scaleY, y + y2 * scaleY))
     }
-    fun intersects(other: MugenRect): Boolean = x1 < other.x2 && x2 > other.x1 &&
-        y1 < other.y2 && y2 > other.y1
+    fun intersects(other: MugenRect): Boolean = intersects(other.x1, other.y1, other.x2, other.y2)
+    internal fun intersects(left: Int, top: Int, right: Int, bottom: Int): Boolean =
+        x1 < right && x2 > left && y1 < bottom && y2 > top
 }
 data class AirBox(val attack: Boolean, val rect: MugenRect)
 data class AirFrame(
@@ -43,8 +44,17 @@ internal class AirTiming(frames: List<AirFrame>, requestedLoop: Int?) {
     val infiniteIndex = frames.indexOfFirst { it.duration < 0 }
     val loopIndex = requestedLoop?.takeIf { it in frames.indices } ?: 0
     val duration: Long?
+    // MUGEN 1.1 contact removal counts down to this end time even while
+    // displaying the finite opening elements before a hold.
+    val contactRemovalEnd: Long
     init {
-        for (i in frames.indices) starts[i+1] = starts[i] + frames[i].duration.coerceAtLeast(1)
+        var end = 0L
+        for (i in frames.indices) {
+            val ticks = frames[i].duration
+            starts[i+1] = starts[i] + ticks.coerceAtLeast(1)
+            end = if (ticks < 0) -1L else end + ticks
+        }
+        contactRemovalEnd = end
         duration = if (infiniteIndex < 0) starts.last() else null
     }
     fun elementTime(time: Long, element: Int): Long {
@@ -162,6 +172,15 @@ object MugenAirParser {
         val defaults = arrayOfNulls<Array<AirBox?>>(2)
         val pending = arrayOfNulls<Array<AirBox?>>(2)
         val definitions = arrayOfNulls<Array<AirBox?>>(2)
+        var defaultBoxes: List<AirBox>? = null
+        fun frameBoxes(): List<AirBox> {
+            val usesDefaults = pending[0] == null && pending[1] == null
+            if (usesDefaults) defaultBoxes?.let { return it }
+            val boxes = (pending[0] ?: defaults[0])?.filterNotNull().orEmpty() +
+                (pending[1] ?: defaults[1])?.filterNotNull().orEmpty()
+            if (usesDefaults) defaultBoxes = boxes
+            return boxes
+        }
         var loopInterpolation = 0
         fun flush() {
             if (loopInterpolation != 0 && frames.isNotEmpty()) {
@@ -170,6 +189,7 @@ object MugenAirParser {
             }
             id?.let { actions[it] = AirAction(it, frames.toList(), loopIndex) }
             frames.clear()
+            defaultBoxes = null
             defaults.fill(null); pending.fill(null); definitions.fill(null)
             loopIndex = null
             loopInterpolation = 0
@@ -188,6 +208,7 @@ object MugenAirParser {
                     val boxes = arrayOfNulls<AirBox>(count)
                     definitions[kind] = boxes
                     if (declaration.groupValues[2].isNotEmpty()) {
+                        defaultBoxes = null
                         defaults[kind] = boxes
                         pending[kind] = null
                     } else pending[kind] = boxes
@@ -199,6 +220,7 @@ object MugenAirParser {
                     if (index in boxes.indices) {
                         val coordinates = match.groupValues.drop(3).map { it.toIntOrNull() }
                         if (coordinates.any { it == null }) continue
+                        if (boxes === defaults[kind]) defaultBoxes = null
                         boxes[index] = AirBox(kind == 0, MugenRect(
                             coordinates[0]!!, coordinates[1]!!, coordinates[2]!!, coordinates[3]!!))
                     }
@@ -225,13 +247,11 @@ object MugenAirParser {
             if (values.size < 5) continue
             val numbers = values.take(5).map { it.toIntOrNull() }
             if (numbers.any { it == null }) continue
-            val boxes = (pending[0] ?: defaults[0])?.filterNotNull().orEmpty() +
-                (pending[1] ?: defaults[1])?.filterNotNull().orEmpty()
             fun number(index: Int, fallback: Double): Double = values.getOrNull(index)?.toDoubleOrNull()
                 ?.takeIf { it.isFinite() && kotlin.math.abs(it) <= Float.MAX_VALUE } ?: fallback
             frames.add(AirFrame(numbers[0]!!, numbers[1]!!, numbers[2]!!,
                 numbers[3]!!, numbers[4]!!,
-                values.getOrNull(5) ?: "", boxes,
+                values.getOrNull(5) ?: "", frameBoxes(),
                 values.getOrNull(6) ?: "", number(7, 1.0), number(8, 1.0), number(9, 0.0)))
             pending.fill(null)
         }

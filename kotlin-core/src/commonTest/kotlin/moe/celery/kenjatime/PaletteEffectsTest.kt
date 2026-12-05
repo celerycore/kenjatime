@@ -197,6 +197,30 @@ class PaletteEffectsTest {
         val a=fight(c()+"\n"+c("AllPalFX","time=3\ninvertall=1"));val b=fight()
         a.p1.velX=256;b.p1.velX=256;repeat(5){a.step();b.step();assertEquals(b.checksum(),a.checksum());assertEquals(b.p1.hurtBoxes(),a.p1.hurtBoxes())}
     }
+    @Test fun renderPlanSamplesSharedAndIndependentPalettesAgainAfterSameTickReplacement() {
+        val w = fight()
+        helper(w)
+        val independent = helper(w, own=true)
+        execute(w.p1, params="time=-1\nadd=12,0,0")
+        execute(independent, params="time=-1\nadd=0,24,0")
+        execute(w.p1, "AllPalFX", "time=-1\nadd=0,0,36")
+        fun count(plan: String, actor: FightingCharacter): Int {
+            val layers = w.palettes.layers(actor.paletteEffects)
+                .joinToString(prefix="[", postfix="]", separator=",") { it.json() }
+            return plan.split("\"palFX\":$layers").size - 1
+        }
+        val before = CorePresentationPlanner.snapshot(w, 0)
+        assertEquals(2, count(before, w.p1))
+        assertEquals(1, count(before, independent))
+        assertEquals(1, count(before, w.p2))
+
+        execute(w.p1, params="time=0")
+        execute(w.p1, "AllPalFX", "time=-1\ninvertall=1")
+        val after = CorePresentationPlanner.snapshot(w, 0)
+        assertEquals(3, count(after, w.p1))
+        assertEquals(1, count(after, independent))
+    }
+
     @Test fun repeatedDrawingAndInspectionNeverAgeOrReplaceAnEffect() {
         val w=fight(c(params="time=5\nsinadd=10,20,30,4",trigger="Time=0"));w.step()
         val effect=w.p1.paletteEffects.effect;val checksum=w.checksum();val plan=CorePresentationPlanner.snapshot(w,12)

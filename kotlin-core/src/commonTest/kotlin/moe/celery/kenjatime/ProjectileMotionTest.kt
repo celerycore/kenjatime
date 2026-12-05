@@ -42,6 +42,30 @@ class ProjectileMotionTest {
         assertEquals(2*Fixed.ONE,p.vx);assertEquals(-Fixed.ONE,p.vy)
     }
 
+    @Test fun opponentLaunchUsesItsHorizontalAxisAndTheShootersVerticalAxis() {
+        val w = fight(source("postype=p2\noffset=8,6") + """
+
+            [State 0, move after launch]
+            type=PosAdd
+            trigger1=Time=0
+            x=12
+            y=16
+        """.trimIndent().let { "\n$it" }, width = 640)
+        w.p1.facingRight = false
+        w.p1.posY = -18 * Fixed.ONE
+        w.p2.posX = 50 * Fixed.ONE
+        w.p2.posY = -50 * Fixed.ONE
+
+        w.step()
+
+        val shot = w.entities.projectiles.single()
+        assertEquals(46 * Fixed.ONE, shot.x)
+        assertEquals(-15 * Fixed.ONE, shot.y)
+        assertEquals(-10 * Fixed.ONE, w.p1.posY)
+        assertFalse(shot.facingRight)
+        assertTrue(w.issues.isEmpty(), w.issues.toString())
+    }
+
     @Test fun accelerationUpdatesVelocityAfterEachMovement() {
         val w=fight();val p=spawn(w,vy=-2*Fixed.ONE,ax=Fixed.ONE,ay=Fixed.ONE/2)
         w.step();assertEquals(2*Fixed.ONE,p.x);assertEquals(-2*Fixed.ONE,p.y)
@@ -99,6 +123,46 @@ class ProjectileMotionTest {
         w.step()
         assertTrue(w.entities.projectiles.isEmpty());assertTrue(w.issues.isEmpty(),w.issues.joinToString())
         assertFalse(CorePresentationPlanner.snapshot(w,0).contains("\"kind\":\"projectile\""))
+    }
+
+    @Test fun zeroLifetimeHeldActionLeavesRoomForTheNextProjectileAtLaunch() {
+        val owner = FighterDefinition.fromScript("owner", air, idle,
+            defText="[Info]\nmugenversion=1.1", useAuthoredStateDefs=true)
+        val w = DeterministicFight(FightingCharacter(owner, 1), FightingCharacter(owner, 2))
+        w.entities.maxProjectiles = 1
+        val held = EntityRequest.Projectile(w.p1, 1, 201, 0, 0, 0, 0, 0, HitDefinition(),
+            removal=ProjectileRemoval(-1, 201, -1, 0, 0))
+        val active = held.copy(projectileId=2, lifeTime=10)
+        w.entities.add(listOf(held, active), w.issues)
+        assertEquals(2, w.entities.projectiles.single().projectileId)
+        assertTrue(w.entities.projectileRemovals.isEmpty())
+        assertTrue(w.issues.isEmpty(), w.issues.toString())
+    }
+
+    @Test fun distinctHeldRemovalActionsReleaseTheFullProjectileBudget() {
+        val owner = FighterDefinition.fromScript("owner", air, idle,
+            defText="[Info]\nmugenversion=1.1", useAuthoredStateDefs=true)
+        val w = DeterministicFight(FightingCharacter(owner, 1), FightingCharacter(owner, 2))
+        val limit = w.entities.maxProjectiles
+        // Action 200 has a finite first element followed by a hold. Action 201 starts held.
+        val volley = List(limit) { i ->
+            val end = if (i % 2 == 0) 200 else 201
+            EntityRequest.Projectile(w.p1, i + 1, 0, 0, 0, 0, 0, 1, HitDefinition(),
+                removal=ProjectileRemoval(-1, end, -1, 0, 0))
+        }
+        w.entities.add(volley, w.issues)
+        w.step()
+        assertTrue(w.entities.projectiles.isEmpty())
+        assertEquals(limit, w.entities.projectileRemovals.size)
+        w.step()
+        assertTrue(w.entities.projectileRemovals.isEmpty())
+
+        val immediate = volley.map { it.copy(lifeTime=0) }
+        w.entities.add(immediate + volley, w.issues)
+        assertEquals(volley.map { it.projectileId }, w.entities.projectiles.map { it.projectileId })
+        assertTrue(w.entities.projectiles.all { it.ticksLeft == 1 })
+        assertTrue(w.entities.projectileRemovals.isEmpty())
+        assertTrue(w.issues.isEmpty(), w.issues.toString())
     }
 
     @Test fun positiveLifetimeCountsUpdatesAfterBirthAndRetiresExactlyOnce() {

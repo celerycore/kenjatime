@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.test.assertFailsWith
 
@@ -34,6 +35,33 @@ class CoreTest {
         buf.update(InputFrame())
         assertTrue(buf.matches(MugenCommand("release", MugenCommandParser.parseCommandString("~a")), true))
         assertFalse(buf.matches(MugenCommand("pressed", MugenCommandParser.parseCommandString("a")), true))
+    }
+    @Test fun airFramesShareDefaultBoxesUntilTheirDefinitionChanges() {
+        val actions = MugenAirParser.parse("""
+            [Begin Action 0]
+            Clsn1Default: 1
+            Clsn1[0] = 0,-5,10,0
+            0,0,0,0,1
+            0,1,0,0,1
+            Clsn2: 1
+            Clsn2[0] = -5,-5,5,0
+            0,2,0,0,1
+            0,3,0,0,1
+            Clsn1[0] = 0,-5,20,0
+            0,4,0,0,1
+            Clsn1Default: 0
+            0,5,0,0,1
+            [Begin Action 1]
+            0,0,0,0,1
+        """.trimIndent())
+        val frames = actions.getValue(0).frames
+        assertSame(frames[0].boxes, frames[1].boxes)
+        assertEquals(listOf(true, false), frames[2].boxes.map { it.attack })
+        assertSame(frames[0].boxes, frames[3].boxes)
+        assertEquals(10, frames[0].boxes.single().rect.x2)
+        assertEquals(20, frames[4].boxes.single().rect.x2)
+        assertTrue(frames[5].boxes.isEmpty())
+        assertTrue(actions.getValue(1).frames.single().boxes.isEmpty())
     }
     @Test fun airDefaultsAndOverridesAreIndependentForEachCollisionType() {
         val action = MugenAirParser.parse("""

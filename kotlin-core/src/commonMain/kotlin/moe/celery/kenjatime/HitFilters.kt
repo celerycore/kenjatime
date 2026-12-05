@@ -45,22 +45,28 @@ internal data class CoreHitAttribute(val states: Int, val attacks: Int) {
  * time=1 filter therefore covers that tick's entire contact phase. */
 internal class CoreHitFilters {
     private data class Slot(val allowed: CoreHitAttribute,var left: Int)
-    private val slots=arrayOfNulls<Slot>(2)
-    fun remaining(slot: Int): Int = slots.getOrNull(slot)?.left ?: 0
+    private var slot0: Slot? = null
+    private var slot1: Slot? = null
+    fun remaining(slot: Int): Int = when (slot) {
+        0 -> slot0?.left ?: 0
+        1 -> slot1?.left ?: 0
+        else -> 0
+    }
     fun beginTick() {
-        for(i in slots.indices) {
-            val slot=slots[i] ?: continue
-            if(slot.left > 0 && --slot.left == 0)slots[i]=null
-        }
+        slot0?.let { if (it.left > 0 && --it.left == 0) slot0 = null }
+        slot1?.let { if (it.left > 0 && --it.left == 0) slot1 = null }
     }
     fun allows(hit: HitDefinition,errors: MutableSet<String>): Boolean {
-        if(slots.all { it == null })return true
-        val attribute=try { CoreHitAttribute.parse(hit.attr) }
+        val s0 = slot0
+        val s1 = slot1
+        if (s0 == null && s1 == null) return true
+        val attribute=try { hit.attribute() }
         catch(e: IllegalArgumentException) {
             errors.add("Invalid incoming hit attribute: ${e.message}")
             return false
         }
-        return slots.all { it == null || it.allowed.matches(attribute) }
+        return (s0 == null || s0.allowed.matches(attribute)) &&
+            (s1 == null || s1.allowed.matches(attribute))
     }
     fun execute(actor: FightingCharacter,controller: StateController,errors: MutableSet<String>) {
         try {
@@ -77,7 +83,8 @@ internal class CoreHitFilters {
             val time=duration.toInt()
             val allowed=if(controller.type.equals("nothitby",true))attribute.complement() else attribute
             // Validate every parameter before replacing the selected slot.
-            slots[if(keys.single() == "value")0 else 1]=if(time == 0)null else Slot(allowed,time)
+            val next = if (time == 0) null else Slot(allowed, time)
+            if (keys.single() == "value") slot0 = next else slot1 = next
         }catch(e: IllegalArgumentException) {
             errors.add("Invalid ${controller.type}: ${e.message}")
         }
