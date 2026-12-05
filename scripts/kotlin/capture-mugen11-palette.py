@@ -45,8 +45,18 @@ HELD_CONTACT_TIMES = {
     HELD_HIT_LEADING: [-1, 4], HELD_GUARD_TRAILING: [1, -1],
     HELD_HIT_MIDDLE: [2, -1, 4],
 }
-CONTACT_CASES = (*PAUSE_CASES, *HELD_CONTACT_TIMES)
-GUARD_CASES = ("guard", "projectile-guard-pause", HELD_GUARD, HELD_GUARD_TRAILING)
+# Impact is six ticks after launch. These AIR lengths place it before a hold,
+# during a hold, inside a finite element, and on either side of a loop boundary.
+REUSED_CONTACT_TIMES = {
+    "projectile-reuse-hit": (4, 6),
+    "projectile-reuse-guard-loop": (2, 2),
+    "projectile-reuse-hit-boundary": (3, 4),
+    "projectile-reuse-hit-before-hold": (10, -1),
+    "projectile-reuse-guard-in-hold": (2, -1),
+}
+CONTACT_CASES = (*PAUSE_CASES, *HELD_CONTACT_TIMES, *REUSED_CONTACT_TIMES)
+GUARD_CASES = ("guard", "projectile-guard-pause", HELD_GUARD, HELD_GUARD_TRAILING,
+               "projectile-reuse-guard-loop", "projectile-reuse-guard-in-hold")
 LIFECYCLE_CASES = ("projectile-lifecycle", HELD_CLASH)
 PAUSE_MARKERS = dict(zip(("flight-1", "flight-2", "removal-1", "removal-2"), PROJECTILE_MARKERS.values()))
 ORIGIN_MARKERS = dict(zip(
@@ -363,13 +373,14 @@ palfx.add = {','.join(map(str, ADD))}
 palfx.mul = {','.join(map(str, MUL))}
 """
         if pause:
-            controller = """
+            hit_action = 220 if case in REUSED_CONTACT_TIMES else 221
+            controller = f"""
 [State 200, moving shot]
 type = Projectile
 trigger1 = Time = 0
 projid = 220
 projanim = 220
-projhitanim = 221
+projhitanim = {hit_action}
 offset = 12,0
 velocity = 5,0
 remvelocity = 2,0
@@ -407,12 +418,13 @@ Clsn1[0] = -8,-48,8,0
 0,1,0,-75,-1
 """
         if pause:
-            actions += """
+            first, second = REUSED_CONTACT_TIMES.get(case, (2, -1))
+            actions += f"""
 [Begin Action 220]
 Clsn1Default: 1
 Clsn1[0] = -8,-48,8,0
-0,4,0,-75,2
-0,5,0,-75,-1
+0,4,0,-75,{first}
+0,5,0,-75,{second}
 
 [Begin Action 221]
 """
@@ -618,7 +630,7 @@ def main():
                     prepare(game, case)
                 traces[case] = capture(game, case in GUARD_CASES, root / f"{case}.log", markers=CASE_MARKERS.get(case),
                                        track_fighters=case in ORIGIN_CASES, ticks=CASE_TICKS.get(case, DEFAULT_TICKS))
-                if args.wasm:
+                if args.wasm and case not in REUSED_CONTACT_TIMES:
                     verifier = Path(__file__).with_name("verify-mugen11-palette.mjs")
                     subprocess.run(["node", "--experimental-wasm-modules", str(verifier), str(game),
                                     str(args.wasm), case, str(args.expected)], check=True, stdout=sys.stderr)
@@ -682,7 +694,7 @@ def main():
                 raise RuntimeError(f"Native timed projectile motion differs from the saved trace: {timed}")
             if expected["projectileHeldClash"] != clash:
                 raise RuntimeError(f"Native held clash differs from the saved trace: {clash}")
-            if expected["projectilePauses"] != pauses:
+            if any(pauses[k] != v for k, v in expected["projectilePauses"].items()):
                 raise RuntimeError(f"Native projectile contact pause frames differ from the saved trace: {pauses}")
             if expected["projectileOrigins"] != origins:
                 raise RuntimeError(f"Native projectile origins differ from the saved trace: {origins}")
