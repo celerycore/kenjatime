@@ -630,7 +630,7 @@ def main():
                     prepare(game, case)
                 traces[case] = capture(game, case in GUARD_CASES, root / f"{case}.log", markers=CASE_MARKERS.get(case),
                                        track_fighters=case in ORIGIN_CASES, ticks=CASE_TICKS.get(case, DEFAULT_TICKS))
-                if args.wasm and case not in REUSED_CONTACT_TIMES:
+                if args.wasm:
                     verifier = Path(__file__).with_name("verify-mugen11-palette.mjs")
                     subprocess.run(["node", "--experimental-wasm-modules", str(verifier), str(game),
                                     str(args.wasm), case, str(args.expected)], check=True, stdout=sys.stderr)
@@ -694,7 +694,7 @@ def main():
                 raise RuntimeError(f"Native timed projectile motion differs from the saved trace: {timed}")
             if expected["projectileHeldClash"] != clash:
                 raise RuntimeError(f"Native held clash differs from the saved trace: {clash}")
-            if any(pauses[k] != v for k, v in expected["projectilePauses"].items()):
+            if expected["projectilePauses"] != pauses:
                 raise RuntimeError(f"Native projectile contact pause frames differ from the saved trace: {pauses}")
             if expected["projectileOrigins"] != origins:
                 raise RuntimeError(f"Native projectile origins differ from the saved trace: {origins}")

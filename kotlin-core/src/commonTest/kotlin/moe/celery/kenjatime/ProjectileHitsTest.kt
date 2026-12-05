@@ -383,6 +383,28 @@ class ProjectileHitsTest {
         }
     }
 
+    @Test fun reusedHeldHitAnimationReleasesTheFullVolleyAfterImpact() {
+        val definition = mugen11MultiHit("").p2.definition
+        val w = DeterministicFight(FightingCharacter(definition, 1), FightingCharacter(definition, 2))
+        w.p1.posX = -32 * Fixed.ONE
+        w.p2.posX = 32 * Fixed.ONE
+        val limit = w.entities.maxProjectiles
+        // Action 280 has a single held attack sprite. Every shot reaches P2 at launch.
+        val request = EntityRequest.Projectile(w.p1, 1, 280, 64 * Fixed.ONE, 0, 0, 0, -1,
+            HitDefinition(attr="S,SP"), removal=ProjectileRemoval(280, -1, -1, 0, 0))
+        val volley = List(limit) { request.copy(projectileId=it + 1) }
+        w.entities.add(volley, w.issues)
+        w.step()
+        assertEquals(limit, w.contacts.size)
+        assertTrue(w.entities.projectiles.isEmpty())
+        assertEquals(limit, w.entities.projectileRemovals.size)
+        w.step()
+        assertTrue(w.entities.projectileRemovals.isEmpty())
+        w.entities.add(volley, w.issues)
+        assertEquals(limit, w.entities.projectiles.size)
+        assertTrue(w.issues.isEmpty(), w.issues.toString())
+    }
+
     @Test fun mugen11GuardedMultiHitUsesHitPauseRatherThanGuardPause() {
         val w = mugen11MultiHit("projhits = 3\nprojmisstime = 4\npausetime = 3,6\nguard.pausetime = 5,9")
         val contacts = mutableListOf<Pair<Int, Int>>()

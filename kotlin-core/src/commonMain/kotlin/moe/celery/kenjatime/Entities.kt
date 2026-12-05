@@ -163,13 +163,15 @@ class CoreProjectile(
     }
     private fun syncCollisionBoxes() {
         val frame = action.frame
-        if (frame === collisionFrame) return
+        val previous = collisionFrame
+        if (frame === previous) return
         collisionFrame = frame
+        val source = frame?.boxes
+        if (source === previous?.boxes) return
         attackBounds = null
         attackBoxCount = 0
         clashBoundsOffset = null
         clashBoxCount = 0
-        val source = frame?.boxes
         if (source.isNullOrEmpty()) {
             attackBoxes = emptyList()
             clashBoxOffsets = emptyList()
@@ -296,17 +298,21 @@ class CoreProjectile(
             errors.add("Projectile removal animation missing: $animation")
             return false
         }
-        val contactTransition = owner.definition.mugen11Timing && (removedByHit || cancelled) && next !== action.action
-        // A trailing hold suppresses even the finite opening of the distinct contact animation.
-        if ((timedExpiry && next.timing.duration == null) || (contactTransition && next.frames.last().duration < 0)) {
+        val nativeHit = owner.definition.mugen11Timing && removedByHit
+        val distinctCancel = owner.definition.mugen11Timing && cancelled && next !== action.action
+        // A contact action ending in a hold leaves only the impact pose visible.
+        val heldContact = (nativeHit || distinctCancel) && next.frames.last().duration < 0
+        if (heldContact || (timedExpiry && next.timing.duration == null)) {
             finalFrameOnly = advancedOnce
             return finalFrameOnly
         }
-        if (removedByHit && contactTransition && next.timing.duration == null) {
+        if (nativeHit && next !== action.action && next.timing.duration == null) {
             mixedHitTicksLeft = next.timing.contactRemovalEnd.coerceAtLeast(0)
         }
-        // Retain the last flight pose until the removal transition is due.
-        nextRemovalAction = next.takeIf { timedExpiry || it !== action.action }
+        // The finite hit action keeps its element clock when reused, but the
+        // first surviving removal pose still moves at flight velocity.
+        val finiteHit = nativeHit && next.timing.duration != null
+        nextRemovalAction = next.takeIf { timedExpiry || finiteHit || it !== action.action }
         if (timerExpired && !advancedOnce && nextRemovalAction != null) return advanceRemoval()
         if (nextRemovalAction == null) useRemovalVelocity()
         return nextRemovalAction != null || !action.finished
@@ -321,7 +327,7 @@ class CoreProjectile(
         if (mixedHitTicksLeft > 0) mixedHitTicksLeft--
         nextRemovalAction?.let { next ->
             if (next === action.action) {
-                // Reused AIR actions carry their element clock through expiry.
+                // Reused AIR actions carry their element clock into removal.
                 // A zero-lifetime shot has not yet shown its first element.
                 if (advancedOnce) action.advance()
                 if (action.finished) return false

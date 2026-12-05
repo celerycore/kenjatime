@@ -4,12 +4,13 @@ import { pathToFileURL } from 'node:url';
 import { performance } from 'node:perf_hooks';
 
 const [before, after, mode = 'guard'] = process.argv.slice(2);
-assert.ok(before && after && ['guard', 'clash', 'multi-clash', 'contact', 'filtered-contact'].includes(mode),
-    'Pass paths to equivalent baseline and candidate Wasm modules, followed by guard, clash, multi-clash, contact, or filtered-contact.');
+assert.ok(before && after && ['guard', 'clash', 'multi-clash', 'contact', 'filtered-contact', 'animated-contact'].includes(mode),
+    'Pass paths to equivalent baseline and candidate Wasm modules, followed by guard, clash, multi-clash, contact, filtered-contact, or animated-contact.');
 const clashes = mode === 'clash' || mode === 'multi-clash';
 const defenseBoxes = mode === 'multi-clash' ? 8 : 1;
 const filtered = mode === 'filtered-contact';
-const boxes = mode === 'contact' || filtered ? 8 : 1;
+const animated = mode === 'animated-contact';
+const boxes = mode === 'contact' || filtered || animated ? 8 : 1;
 const attacks = boxes === 1 ? 'Clsn1[0] = -8,-24,8,0' : Array.from({length: boxes}, (_, index) => {
     const y = -3 * index;
     return `Clsn1[${index}] = -8,${y - 3},8,${y}`;
@@ -27,7 +28,7 @@ ${Array.from({length: defenseBoxes}, (_, i) => {
     const height = 24 / defenseBoxes;
     return `Clsn2[${i}] = -8,${i * height - 24},8,${(i + 1) * height - 24}`;
 }).join('\n')}
-0,1,0,0,-1`;
+${animated ? '0,1,0,0,1\n0,2,0,0,1' : '0,1,0,0,-1'}`;
 const idle = '[Statedef 0]\ntype=S\nmovetype=I\nphysics=N\nanim=0\nctrl=0';
 const frames = 800;
 const warmup = 250;
@@ -102,7 +103,7 @@ for (const projectiles of [16, 256]) {
         for (const [index, result] of results.entries()) samples[index].push(result.msPerTick);
     }
     const [baseline, candidate] = samples.map(sample => sample.sort((a, b) => a - b)[Math.floor(trials / 2)]);
-    console.log(`${projectiles} moving projectiles, ${clashes ? 'two teams' : 'one team'}, ${boxes} attack and ${defenseBoxes} clash boxes per shot${filtered ? ', active HitBy' : ''}, ` +
+    console.log(`${projectiles} moving projectiles, ${clashes ? 'two teams' : 'one team'}, ${boxes} attack and ${defenseBoxes} clash boxes per shot${filtered ? ', active HitBy' : ''}${animated ? ', alternating sprites' : ''}, ` +
         `${frames} ticks per trial, ${trials} trials. ` +
         `Median ${baseline.toFixed(3)} → ${candidate.toFixed(3)} ms/tick (${(baseline / candidate).toFixed(2)}×). ` +
         'Final states match.');
